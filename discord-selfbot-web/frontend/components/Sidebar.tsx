@@ -1,7 +1,7 @@
 "use client";
 import { House, Key, Fruit, Flame, ScrollText } from "lucide-react";
 const items = [
-  { key: "dashboard", label: "Dashboard", icon: Home },
+  { key: "dashboard", label: "Dashboard", icon: House },
   { key: "tokens", label: "Tokens", icon: Key },
   { key: "values", label: "Fruit Values", icon: Fruit },
   { key: "demands", label: "Demands", icon: Flame },
