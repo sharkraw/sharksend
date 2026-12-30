@@ -1,6 +1,5 @@
 "use client";
-import { Home, Key, Fruit, Flame, ScrollText } from "lucide-react";
-
+import { House, Key, Fruit, Flame, ScrollText } from "lucide-react";
 const items = [
   { key: "dashboard", label: "Dashboard", icon: Home },
   { key: "tokens", label: "Tokens", icon: Key },
