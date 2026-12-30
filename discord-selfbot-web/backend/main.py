@@ -1,0 +1,109 @@
+import os, asyncio, json
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from bot_manager import manager
+from storage import (
+    load_tokens, save_tokens, load_values, save_values,
+    load_demands, save_demands, load_emojis, save_emojis,
+)
+
+@asynccontextmanager
+async def lifespan(app):
+    # auto-start saved tokens on boot
+    for tok in load_tokens():
+        try:
+            await manager.start_client(tok)
+        except Exception as e:
+            print(f"Failed to start token: {e}")
+    yield
+    await manager.shutdown()
+
+app = FastAPI(lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),
+    allow_methods=["*"], allow_headers=["*"],
+)
+
+class TokenBody(BaseModel):
+    token: str
+
+class ValueBody(BaseModel):
+    fruit: str
+    value: float
+    emoji: str | None = None
+
+class DemandBody(BaseModel):
+    fruit: str
+    text: str
+
+@app.get("/api/health")
+def health(): return {"ok": True}
+
+@app.get("/api/clients")
+def list_clients(): return manager.list_clients()
+
+@app.post("/api/clients")
+async def add_client(body: TokenBody):
+    tok = body.token.strip()
+    tokens = load_tokens()
+    if tok in tokens:
+        raise HTTPException(400, "Token already exists")
+    tokens.append(tok); save_tokens(tokens)
+    await manager.start_client(tok)
+    return {"ok": True}
+
+@app.delete("/api/clients/{index}")
+async def remove_client(index: int):
+    ok = await manager.remove_client(index - 1)
+    if not ok: raise HTTPException(404, "Not found")
+    tokens = load_tokens()
+    if index - 1 < len(tokens): tokens.pop(index - 1); save_tokens(tokens)
+    return {"ok": True}
+
+@app.get("/api/values")
+def get_values(): return load_values()
+
+@app.post("/api/values")
+def set_value(body: ValueBody):
+    vals = load_values()
+    vals[body.fruit.lower()] = body.value
+    save_values(vals)
+    if body.emoji:
+        em = load_emojis()
+        em.setdefault("fruit", {})[body.fruit.lower()] = body.emoji
+        save_emojis(em)
+    return {"ok": True}
+
+@app.delete("/api/values/{fruit}")
+def del_value(fruit: str):
+    vals = load_values(); vals.pop(fruit.lower(), None); save_values(vals)
+    return {"ok": True}
+
+@app.get("/api/demands")
+def get_demands(): return load_demands()
+
+@app.post("/api/demands")
+def set_demand(body: DemandBody):
+    d = load_demands(); d[body.fruit.lower()] = body.text; save_demands(d)
+    return {"ok": True}
+
+@app.delete("/api/demands/{fruit}")
+def del_demand(fruit: str):
+    d = load_demands(); d.pop(fruit.lower(), None); save_demands(d)
+    return {"ok": True}
+
+@app.websocket("/ws/logs")
+async def logs_ws(ws: WebSocket):
+    await ws.accept()
+    try:
+        while True:
+            payload = {}
+            for i, c in enumerate(manager.clients):
+                payload[str(i + 1)] = c._logs[-100:]
+            await ws.send_text(json.dumps(payload))
+            await asyncio.sleep(2)
+    except WebSocketDisconnect:
+        pass
