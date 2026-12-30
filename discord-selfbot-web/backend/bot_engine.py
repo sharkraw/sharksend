@@ -2,10 +2,6 @@ import discord
 import os
 import re
 import json
-import timport discord
-import os
-import re
-import json
 import time
 import random
 import asyncio
