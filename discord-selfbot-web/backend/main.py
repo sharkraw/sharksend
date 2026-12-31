@@ -18,11 +18,83 @@ from bot_engine import (
     save_demands,
     load_emojis_config,
     save_emojis_config,
+    load_manual_values,
+    save_manual_values,
+    load_auto_values,
+    save_auto_values,
+    merge_values,
 )
+
+AUTO_SYNC_INTERVAL = int(os.getenv("AUTO_SYNC_INTERVAL", "900"))
+LAST_SYNC = {"time": 0, "count": 0, "ok": False}
+
+
+async def sync_blox_values():
+    import aiohttp
+    url = os.getenv("BLOX_VALUES_URL", "https://bloxfruitsvalues.com/api/v1/values")
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.get(url, timeout=20) as r:
+                if r.status != 200:
+                    print(f"[sync] HTTP {r.status}")
+                    LAST_SYNC["ok"] = False
+                    return
+                data = await r.json()
+    except Exception as e:
+        print(f"[sync] failed: {e}")
+        LAST_SYNC["ok"] = False
+        return
+
+    items = data.get("data") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        print("[sync] unexpected payload")
+        LAST_SYNC["ok"] = False
+        return
+
+    old = load_auto_values()
+    new_auto = {}
+    for row in items:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or row.get("fruit") or "").strip().lower()
+        if not name:
+            continue
+        val = row.get("value") or row.get("price") or 0
+        try:
+            val = float(val)
+        except Exception:
+            val = 0
+        demand = str(row.get("demand") or row.get("demand_text") or "")
+        icon = str(row.get("emoji") or row.get("icon") or "")
+        prev = old.get(name, {})
+        prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
+        trend = int(val - prev_val) if prev_val else 0
+        new_auto[name] = {
+            "value": val,
+            "icon": icon,
+            "demand": demand,
+            "trend": trend,
+            "updated": int(time.time()),
+        }
+
+    save_auto_values(new_auto)
+    merge_values()
+    LAST_SYNC["time"] = int(time.time())
+    LAST_SYNC["count"] = len(new_auto)
+    LAST_SYNC["ok"] = True
+    ist = time.gmtime(time.time() + 19800)
+    print(f"[{time.strftime('%H:%M:%S', ist)} IST] ✅ Synced {len(new_auto)} auto values")
+
+
+async def sync_loop():
+    while True:
+        await sync_blox_values()
+        await asyncio.sleep(AUTO_SYNC_INTERVAL)
 
 
 @asynccontextmanager
 async def lifespan(app):
+    asyncio.create_task(sync_loop())
     for tok in load_tokens():
         try:
             await manager.start_client(tok)
@@ -37,7 +109,6 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan)
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),
@@ -50,15 +121,11 @@ class TokenBody(BaseModel):
     token: str
 
 
-class ValueBody(BaseModel):
+class ManualValueBody(BaseModel):
     fruit: str
     value: float
-    emoji: str | None = None
-
-
-class DemandBody(BaseModel):
-    fruit: str
-    text: str
+    icon: str | None = ""
+    demand: str | None = ""
 
 
 @app.get("/api/health")
@@ -120,10 +187,7 @@ async def add_client(body: TokenBody):
     tokens.append(tok)
     save_tokens(tokens)
     c = await manager.start_client(tok)
-    return {
-        "ok": True,
-        "index": (c.manager_index + 1) if c.manager_index is not None else None,
-    }
+    return {"ok": True, "index": (c.manager_index + 1) if c.manager_index is not None else None}
 
 
 @app.delete("/api/clients/{index}")
@@ -140,27 +204,47 @@ async def remove_client(index: int):
 
 @app.get("/api/values")
 def get_values():
-    return load_values()
+    return {"manual": load_manual_values(), "auto": load_auto_values()}
 
 
-@app.post("/api/values")
-def set_value(body: ValueBody):
-    vals = load_values()
-    vals[body.fruit.lower()] = body.value
-    save_values(vals)
-    if body.emoji:
+@app.post("/api/values/manual")
+def set_manual_value(body: ManualValueBody):
+    fruit = body.fruit.lower().strip()
+    if not fruit:
+        raise HTTPException(400, "Fruit required")
+    manual = load_manual_values()
+    manual[fruit] = {
+        "value": body.value,
+        "icon": body.icon or "",
+        "demand": body.demand or "",
+    }
+    save_manual_values(manual)
+    if body.icon:
         em = load_emojis_config()
-        em.setdefault("fruit", {})[body.fruit.lower()] = body.emoji
+        em.setdefault("fruit", {})[fruit] = body.icon
         save_emojis_config(em)
+    merge_values()
     return {"ok": True}
 
 
-@app.delete("/api/values/{fruit}")
-def del_value(fruit: str):
-    vals = load_values()
-    vals.pop(fruit.lower(), None)
-    save_values(vals)
+@app.delete("/api/values/manual/{fruit}")
+def del_manual_value(fruit: str):
+    manual = load_manual_values()
+    manual.pop(fruit.lower(), None)
+    save_manual_values(manual)
+    merge_values()
     return {"ok": True}
+
+
+@app.post("/api/sync")
+async def sync_now():
+    await sync_blox_values()
+    return {"ok": LAST_SYNC["ok"], "count": LAST_SYNC["count"], "time": LAST_SYNC["time"]}
+
+
+@app.get("/api/sync/status")
+def sync_status():
+    return LAST_SYNC
 
 
 @app.get("/api/demands")
@@ -169,10 +253,21 @@ def get_demands():
 
 
 @app.post("/api/demands")
-def set_demand(body: DemandBody):
+def set_demand(body: dict):
+    fruit = str(body.get("fruit", "")).lower().strip()
+    text = str(body.get("text", ""))
     d = load_demands()
-    d[body.fruit.lower()] = body.text
+    d[fruit] = text
     save_demands(d)
+    manual = load_manual_values()
+    existing = manual.get(fruit, {})
+    manual[fruit] = {
+        "value": existing.get("value", 0),
+        "icon": existing.get("icon", ""),
+        "demand": text,
+    }
+    save_manual_values(manual)
+    merge_values()
     return {"ok": True}
 
 
