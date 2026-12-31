@@ -14,6 +14,8 @@ TOKENS_FILE = "tokens.json"
 FULL_ACCESS_FILE = "full_access.json"
 VALUES_FILE = "fruit_values.json"
 DEMANDS_FILE = "fruit_demands.json"
+MANUAL_VALUES_FILE = "manual_values.json"
+AUTO_VALUES_FILE = "auto_values.json"
 EMOJIS_CONFIG_FILE = "emojis_config.json"
 
 RE_DURATION = re.compile(r'(\d+)([smh])', re.IGNORECASE)
@@ -152,6 +154,52 @@ def save_demands(demands):
             json.dump(demands, f, indent=2, ensure_ascii=False)
     except Exception:
         pass
+
+def load_manual_values():
+    try:
+        with open(MANUAL_VALUES_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def save_manual_values(data):
+    try:
+        with open(MANUAL_VALUES_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+    except Exception:
+        pass
+
+def load_auto_values():
+    try:
+        with open(AUTO_VALUES_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def save_auto_values(data):
+    try:
+        with open(AUTO_VALUES_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+    except Exception:
+        pass
+
+def merge_values():
+    auto = load_auto_values()
+    manual = load_manual_values()
+    values, demands, sources = {}, {}, {}
+    for fruit, info in auto.items():
+        if isinstance(info, dict):
+            values[fruit] = float(info.get("value", 0))
+            demands[fruit] = str(info.get("demand", ""))
+            sources[fruit] = "auto"
+    for fruit, info in manual.items():
+        if isinstance(info, dict):
+            values[fruit] = float(info.get("value", 0))
+            demands[fruit] = str(info.get("demand", ""))
+            sources[fruit] = "manual"
+    save_values(values)
+    save_demands(demands)
+    return values, demands, sources
 
 def parse_value_number(text):
     t = text.lower().replace(",", "").replace(" ", "").strip()
@@ -467,6 +515,7 @@ class SelfBotClient(discord.Client):
         self._sh_patterns = {}
         self.fruit_values = {}
         self.fruit_demands = {}
+        self.value_sources = {}
         self.ai_dm_enabled = False
         self.ai_prompt = "You are a helpful assistant. Keep responses short and friendly."
         self.senders_file = None
@@ -506,6 +555,14 @@ class SelfBotClient(discord.Client):
                 parts.append(f"· {demand}")
         return " — ".join(parts) if value is not None else " ".join(parts)
 
+    def fruit_source_label(self, fruit):
+        src = getattr(self, "value_sources", {}).get(fruit.lower(), "")
+        if src == "manual":
+            return "📌 Manual"
+        if src == "auto":
+            return "⚡ Auto"
+        return ""
+
     def is_full_access(self):
         if not self.main_token: return False
         return self.token == self.main_token or self.token in self.full_access_tokens
@@ -536,8 +593,10 @@ class SelfBotClient(discord.Client):
                 self.notes = c.get("notes", {})
             except Exception:
                 pass
-        self.fruit_values = load_values()
-        self.fruit_demands = load_demands()
+        values, demands, sources = merge_values()
+        self.fruit_values = values
+        self.fruit_demands = demands
+        self.value_sources = sources
         self._compile_sh()
         self._compile_auto_replies()
 
@@ -1060,7 +1119,9 @@ class SelfBotClient(discord.Client):
                 label = self.fruit_label(f)
                 demand = self.fruit_demands.get(f.lower())
                 suffix = f" · {demand}" if demand else ""
-                lines.append(f"• `{qty_str}x` {label} = `{format_value(v)}`{suffix}")
+                src = self.fruit_source_label(f)
+                src_suffix = f" ({src})" if src else ""
+                lines.append(f"• `{qty_str}x` {label} = `{format_value(v)}`{suffix}{src_suffix}")
             return "\n".join(lines) or "—"
         text = (
             f"{verdict}  **Trade Calculator**\n\n"
@@ -1200,7 +1261,17 @@ class SelfBotClient(discord.Client):
         if mode == "set": new = delta
         elif mode == "add": new = old + delta
         else: new = old - delta
-        self.fruit_values[fruit] = new; save_values(self.fruit_values)
+        self.fruit_values[fruit] = new
+        save_values(self.fruit_values)
+        manual = load_manual_values()
+        existing = manual.get(fruit, {})
+        manual[fruit] = {
+            "value": new,
+            "icon": emoji_part or existing.get("icon", ""),
+            "demand": self.fruit_demands.get(fruit, existing.get("demand", "")),
+        }
+        save_manual_values(manual)
+        self.value_sources[fruit] = "manual"
         if emoji_part:
             EMOJIS_CONFIG.setdefault("fruit", {})[fruit] = emoji_part
             save_emojis_config(EMOJIS_CONFIG)
@@ -1255,7 +1326,17 @@ class SelfBotClient(discord.Client):
                 await message.channel.send(err_text(self.lang, "Usage: $demand <fruit> <text>", "Usage: $demand <fruit> <text>")); return
             fruit = parts_single[0].lower().strip()
             demand_text = parts_single[1].strip()
-            self.fruit_demands[fruit] = demand_text; save_demands(self.fruit_demands)
+            self.fruit_demands[fruit] = demand_text
+            save_demands(self.fruit_demands)
+            manual = load_manual_values()
+            existing = manual.get(fruit, {})
+            manual[fruit] = {
+                "value": self.fruit_values.get(fruit, existing.get("value", 0)),
+                "icon": existing.get("icon", ""),
+                "demand": demand_text,
+            }
+            save_manual_values(manual)
+            self.value_sources[fruit] = "manual"
             label = self.fruit_label(fruit)
             val = self.fruit_values.get(fruit)
             val_str = f" — `{format_value(val)}`" if val is not None else ""
@@ -1273,6 +1354,15 @@ class SelfBotClient(discord.Client):
             fruit = parts_batch[0].lower().strip()
             demand_text = parts_batch[1].strip()
             self.fruit_demands[fruit] = demand_text
+            manual = load_manual_values()
+            existing = manual.get(fruit, {})
+            manual[fruit] = {
+                "value": self.fruit_values.get(fruit, existing.get("value", 0)),
+                "icon": existing.get("icon", ""),
+                "demand": demand_text,
+            }
+            save_manual_values(manual)
+            self.value_sources[fruit] = "manual"
             label = self.fruit_label(fruit)
             val = self.fruit_values.get(fruit)
             val_str = f" — `{format_value(val)}`" if val is not None else ""
@@ -1321,7 +1411,11 @@ class SelfBotClient(discord.Client):
         if not found and missing:
             await message.channel.send(err_text(self.lang,
                 f"Not found: {', '.join(missing)}", f"Not found: {', '.join(missing)}")); return
-        lines = [f"• {self.fruit_display(f, v)}" for f, v in found]
+        lines = []
+        for f, v in found:
+            src = self.fruit_source_label(f)
+            suffix = f" ({src})" if src else ""
+            lines.append(f"• {self.fruit_display(f, v)}{suffix}")
         if len(found) > 1:
             lines.append(f"\n**Total:** `{format_value(total)}`")
         if missing:
@@ -1687,7 +1781,6 @@ class SelfBotClient(discord.Client):
         if total <= 0:
             await message.channel.send(err_text(self.lang, "Invalid time", "Invalid time")); return
 
-        # FIX: cmd_content starts with "a <time> <msg>", so split(maxsplit=2) removes "a" and time correctly
         after_time = cmd_content.split(maxsplit=2)
         raw_after = after_time[2].strip() if len(after_time) > 2 else ""
 
