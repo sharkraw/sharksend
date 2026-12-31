@@ -1,0 +1,2 @@
+VALUES_FILE = "fruit_values.json"
+DEMANDS_FILE = "fruit_demands.json"
