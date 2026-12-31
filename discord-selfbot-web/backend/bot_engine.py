@@ -480,7 +480,8 @@ class SelfBotClient(discord.Client):
         self._logs = []
 
     def log(self, msg):
-        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+        ist = time.gmtime(time.time() + 19800)  # UTC + 5:30 = IST
+        line = f"[{time.strftime('%H:%M:%S', ist)} IST] {msg}"
         self._logs.append(line)
         if len(self._logs) > 300:
             self._logs = self._logs[-300:]
