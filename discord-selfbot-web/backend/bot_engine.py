@@ -17,6 +17,7 @@ DEMANDS_FILE = "fruit_demands.json"
 MANUAL_VALUES_FILE = "manual_values.json"
 AUTO_VALUES_FILE = "auto_values.json"
 EMOJIS_CONFIG_FILE = "emojis_config.json"
+AUTOVALUE_CONFIG_FILE = "autovalue_config.json"
 
 RE_DURATION = re.compile(r'(\d+)([smh])', re.IGNORECASE)
 RE_DURATION_STRICT = re.compile(r'^(?:\d+[smh])+$', re.IGNORECASE)
@@ -28,6 +29,14 @@ RE_VALUE_LINE = re.compile(r'^(\S+)\s+([+\-=]?\s*[\d.,]+\s*[kmb]?)\s*(.*)$', re.
 RE_QUOTED = re.compile(r'"([^"]*)"|(\S+)')
 RE_DICE = re.compile(r'^(\d*)d(\d+)$', re.IGNORECASE)
 RE_CUSTOM_EMOJI = re.compile(r'^<a?:(\w+):(\d+)>$')
+
+# AutoValue parsing regexes
+RE_AV_LINE = re.compile(
+    r'^\s*(?:[⬆️⬇️•\-*]\s*)?(?:\*\*)?([A-Za-z0-9\s\-\(\)&]+?)(?:\*\*)?\s*[:—-]\s*\*?\*?([\d.,]+\s*[KMB]?)\*?\*?(?:\s*\*?[+-][\d.,]+\s*[KMB]?\*?)?\s*$',
+    re.IGNORECASE
+)
+RE_AV_EMBED_DEMAND = re.compile(r'Reg Demand\s*\n?\s*(\d+)\s*[→\->]+\s*(\d+)', re.IGNORECASE)
+RE_AV_TITLE = re.compile(r'^\*\*(.+?)\s*\((\d+)\s*of\s*(\d+)\)\*\*', re.MULTILINE)
 
 PERMANENT_HTTP_CODES = {50006, 50035, 200000}
 POLL_EMOJI = ["1️⃣","2️⃣","3️⃣","4️⃣","5️⃣","6️⃣","7️⃣","8️⃣","9️⃣","🔟"]
@@ -183,6 +192,25 @@ def save_auto_values(data):
     except Exception:
         pass
 
+def load_autovalue_config():
+    default = {"channel_id": None, "save_demand": True, "last_sync": 0}
+    try:
+        with open(AUTOVALUE_CONFIG_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            for k, v in default.items():
+                if k not in data:
+                    data[k] = v
+            return data
+    except Exception:
+        return default
+
+def save_autovalue_config(data):
+    try:
+        with open(AUTOVALUE_CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except Exception:
+        pass
+
 def merge_values():
     auto = load_auto_values()
     manual = load_manual_values()
@@ -202,7 +230,7 @@ def merge_values():
     return values, demands, sources
 
 def parse_value_number(text):
-    t = text.lower().replace(",", "").replace(" ", "").strip()
+    t = str(text).lower().replace(",", "").replace(" ", "").strip()
     if not t:
         return None
     mult = 1
@@ -409,6 +437,7 @@ SECTIONS_DATA = {
         "`{p}remind <time> <msg>` – Set reminder",
         "`{p}del <number>` – Delete your own messages",
         "`{p}purge <number>` – Bulk delete your messages",
+        "`{p}autovalue` – Sync values from #value-updates",
     ],
     "utility": [
         "`{p}tax <amount>` – Calculate tax", "`{p}settax <percent>` – Change tax rate",
@@ -527,6 +556,7 @@ class SelfBotClient(discord.Client):
         self.main_token, self.full_access_tokens = load_full_access()
         self.main_token = self.main_token.strip()
         self._logs = []
+        self._autovalue_task = None
 
     def log(self, msg):
         ist = time.gmtime(time.time() + 19800)
@@ -569,6 +599,8 @@ class SelfBotClient(discord.Client):
 
     async def close(self):
         self._shutting_down = True
+        if self._autovalue_task and not self._autovalue_task.done():
+            self._autovalue_task.cancel()
         try:
             await super().close()
         except Exception:
@@ -808,6 +840,7 @@ class SelfBotClient(discord.Client):
             self.log(f"🔑 Assigned main token to {self.user}")
         self.log(f"✅ Logged in as: {self.user} (index {self.manager_index+1})")
         await self.restore_senders()
+        self._autovalue_task = asyncio.create_task(self._autovalue_loop())
 
     async def on_message_delete(self, message):
         if self.user is None: return
@@ -972,6 +1005,198 @@ class SelfBotClient(discord.Client):
                         except Exception:
                             pass
                 break
+
+    # ===================== AUTOVALUE =====================
+    async def _autovalue_loop(self):
+        try:
+            await asyncio.sleep(30)
+            while not self._shutting_down:
+                cfg = load_autovalue_config()
+                last = cfg.get("last_sync", 0)
+                now = time.time()
+                if now - last >= 86400:
+                    try:
+                        await self.sync_from_channel()
+                    except Exception as e:
+                        self.log(f"⚠️ AutoValue loop error: {e}")
+                await asyncio.sleep(300)
+        except asyncio.CancelledError:
+            return
+
+    async def sync_from_channel(self, channel_id=None, history_limit=150):
+        cfg = load_autovalue_config()
+        target_id = channel_id or cfg.get("channel_id")
+        save_demand = cfg.get("save_demand", True)
+
+        if not target_id:
+            found = None
+            for g in self.guilds:
+                if "blox fruit" in g.name.lower() or "bfv" in g.name.lower():
+                    for ch in g.text_channels:
+                        if "value-update" in ch.name.lower() or "value_update" in ch.name.lower():
+                            found = ch
+                            break
+                if found:
+                    break
+            if not found:
+                self.log("⚠️ AutoValue: could not find #value-updates channel")
+                return 0
+            target_id = found.id
+            cfg["channel_id"] = target_id
+            save_autovalue_config(cfg)
+
+        ch = self.get_channel(target_id)
+        if ch is None:
+            try:
+                ch = await self.fetch_channel(target_id)
+            except Exception as e:
+                self.log(f"⚠️ AutoValue: channel {target_id} not found: {e}")
+                return 0
+
+        auto = load_auto_values()
+        updated = 0
+        now = int(time.time())
+
+        msgs = []
+        try:
+            async for m in ch.history(limit=history_limit):
+                msgs.append(m)
+        except Exception as e:
+            self.log(f"⚠️ AutoValue history error: {e}")
+            return 0
+
+        # Parse bot embeds + plain text
+        for m in msgs:
+            # 1) Embed-based update messages (e.g. "Kitsune (35 of 44) / Reg Demand 10 -> 9")
+            for emb in (m.embeds or []):
+                title = (emb.title or "")
+                desc = (emb.description or "")
+                combined = f"{title}\n{desc}\n{(emb.author.name if emb.author else '')}"
+                tm = RE_AV_TITLE.search(f"**{title}**") if title else None
+                dm = RE_AV_EMBED_DEMAND.search(combined)
+                if tm:
+                    fruit_name = tm.group(1).strip().lower()
+                    demand_val = None
+                    if dm:
+                        demand_val = dm.group(2)
+                    if save_demand and demand_val is not None:
+                        if fruit_name in auto:
+                            auto[fruit_name]["demand"] = str(demand_val)
+                            updated += 1
+                    elif fruit_name in auto:
+                        updated += 1
+                    if fruit_name in auto and demand_val is not None:
+                        auto[fruit_name]["demand"] = str(demand_val)
+                        auto[fruit_name]["updated"] = now
+
+            # 2) Plain text bullet lines
+            if not m.content:
+                continue
+            text = m.content
+            in_perm = "permanent" in text.lower()
+            for raw_line in text.splitlines():
+                line = raw_line.strip()
+                if not line:
+                    continue
+                # Example: "• frostbound — `12,600,000,000`"
+                m_line = RE_AV_LINE.match(line)
+                if not m_line:
+                    continue
+                name = m_line.group(1).strip().lower()
+                val_raw = m_line.group(2).strip()
+                name = re.sub(r'^permanent\s+', '', name) if in_perm else name
+                name = re.sub(r'\(.*?\)', '', name).strip()
+                name = re.sub(r'\s+', ' ', name)
+                val = parse_value_number(val_raw)
+                if val is None:
+                    continue
+                if in_perm:
+                    continue
+                prev = auto.get(name, {})
+                prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
+                trend = int(val - prev_val) if prev_val else 0
+                auto[name] = {
+                    "value": val,
+                    "icon": prev.get("icon", ""),
+                    "demand": prev.get("demand", ""),
+                    "trend": trend,
+                    "updated": now,
+                }
+                updated += 1
+
+            # 3) Demand text lines like "(High)" / "Demand: High"
+            dm_text = re.search(r'demand\s*[:=-]\s*([^\n]+)', text, re.IGNORECASE)
+            if dm_text and save_demand:
+                pass
+
+        save_auto_values(auto)
+        merge_values()
+        cfg["last_sync"] = now
+        save_autovalue_config(cfg)
+        self.log(f"✅ AutoValue synced {updated} updates from {ch}")
+        return updated
+
+    async def _cmd_autovalue(self, message, parts, cmd_content):
+        sub = parts[1].lower() if len(parts) > 1 else ""
+        cfg = load_autovalue_config()
+
+        if sub == "status":
+            ch_id = cfg.get("channel_id")
+            ch = self.get_channel(ch_id) if ch_id else None
+            last = cfg.get("last_sync", 0)
+            last_str = time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(last + 19800)) if last else "Never"
+            await message.channel.send(_truncate(
+                f"**AutoValue Status**\n"
+                f"• Channel: {ch.mention if ch else f'`{ch_id}`'}\n"
+                f"• Save demand: `{cfg.get('save_demand', True)}`\n"
+                f"• Last sync: `{last_str} IST`\n"
+                f"• Interval: every 24h"))
+            return
+
+        if sub == "channel":
+            if len(parts) < 3:
+                await message.channel.send(err_text(self.lang,
+                    f"`{self.prefix}autovalue channel <#channel or ID>`",
+                    f"`{self.prefix}autovalue channel <#channel or ID>`")); return
+            raw = parts[2]
+            cid = None
+            if raw.startswith("<#") and raw.endswith(">"):
+                cid = int(raw[2:-1])
+            elif raw.isdigit():
+                cid = int(raw)
+            if not cid:
+                await message.channel.send(err_text(self.lang, "Invalid channel", "Invalid channel")); return
+            cfg["channel_id"] = cid
+            save_autovalue_config(cfg)
+            ch = self.get_channel(cid)
+            await message.channel.send(ok_text(self.lang,
+                f"Channel set to {ch.mention if ch else cid}",
+                f"Channel set to {ch.mention if ch else cid}"))
+            return
+
+        if sub == "demand":
+            if len(parts) < 3:
+                await message.channel.send(info_text(self.lang,
+                    f"Save demand: `{cfg.get('save_demand', True)}`",
+                    f"Save demand: `{cfg.get('save_demand', True)}`")); return
+            state = parts[2].lower()
+            if state not in ("on", "off"):
+                await message.channel.send(err_text(self.lang, "on/off", "on/off")); return
+            cfg["save_demand"] = (state == "on")
+            save_autovalue_config(cfg)
+            await message.channel.send(ok_text(self.lang,
+                f"Save demand: {cfg['save_demand']}",
+                f"Save demand: {cfg['save_demand']}"))
+            return
+
+        # default: run sync now
+        await message.channel.send(info_text(self.lang, "🔄 Syncing from channel...", "🔄 Syncing from channel..."))
+        n = await self.sync_from_channel()
+        ch_id = cfg.get("channel_id")
+        ch = self.get_channel(ch_id) if ch_id else None
+        await message.channel.send(ok_text(self.lang,
+            f"AutoValue: updated {n} fruits from {ch.mention if ch else 'channel'}",
+            f"AutoValue: updated {n} fruits from {ch.mention if ch else 'channel'}"))
 
     # ===================== COMMANDS =====================
     async def _cmd_help(self, message, parts, _):
@@ -2476,6 +2701,7 @@ COMMAND_MAP = {
     "removeaccess": "_cmd_removeaccess",
     "exec": "_cmd_exec",
     "exec-lang": "_cmd_exec_lang",
+    "autovalue": "_cmd_autovalue",
 }
 
 def get_client_logs(c):
