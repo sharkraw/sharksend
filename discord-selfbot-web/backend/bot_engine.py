@@ -1020,7 +1020,7 @@ class SelfBotClient(discord.Client):
         except asyncio.CancelledError:
             return
 
-    async def sync_from_channel(self, channel_id=None, history_limit=200):
+        async def sync_from_channel(self, channel_id=None, history_limit=200):
         cfg = load_autovalue_config()
         target_id = channel_id or cfg.get("channel_id")
         save_demand = cfg.get("save_demand", True)
@@ -1056,11 +1056,44 @@ class SelfBotClient(discord.Client):
         seen_names = set()
         msgs_count = 0
         embeds_count = 0
+        comp_count = 0
         sample_titles = []
+        sample_comp = []
+
+        def collect_text(obj):
+            """Recursively gather strings from components (V2 containers, buttons, text displays)."""
+            texts = []
+            if obj is None:
+                return texts
+            if isinstance(obj, str):
+                if obj.strip():
+                    texts.append(obj.strip())
+                return texts
+            if isinstance(obj, dict):
+                for k in ("content", "label", "name", "value", "title", "description", "text", "placeholder"):
+                    if k in obj and isinstance(obj[k], str) and obj[k].strip():
+                        texts.append(obj[k].strip())
+                for v in obj.values():
+                    if isinstance(v, (dict, list)):
+                        texts.extend(collect_text(v))
+                return texts
+            if isinstance(obj, list):
+                for item in obj:
+                    texts.extend(collect_text(item))
+                return texts
+            if hasattr(obj, "to_dict"):
+                try:
+                    return collect_text(obj.to_dict())
+                except Exception:
+                    return texts
+            return texts
 
         try:
             async for m in ch.history(limit=history_limit):
                 msgs_count += 1
+                all_texts = []
+
+                # 1) Embeds
                 for emb in (m.embeds or []):
                     embeds_count += 1
                     title = (emb.title or "").strip()
@@ -1068,96 +1101,91 @@ class SelfBotClient(discord.Client):
                     footer = (emb.footer.text or "").strip() if emb.footer else ""
                     if len(sample_titles) < 5:
                         sample_titles.append(title[:80])
-                    all_text = "\n".join([
-                        title, desc, footer,
-                        *[f"{f.name}\n{f.value}" for f in (emb.fields or [])]
-                    ])
+                    all_texts.append(title)
+                    all_texts.append(desc)
+                    all_texts.append(footer)
+                    for f in (emb.fields or []):
+                        all_texts.append(f.name or "")
+                        all_texts.append(f.value or "")
+                    if emb.author and emb.author.name:
+                        all_texts.append(emb.author.name)
 
-                    tm = re.search(r'^(.+?)\s*\(\d+\s*of\s*\d+\)', title, re.IGNORECASE)
-                    if not tm:
-                        raw_name = title
-                    else:
-                        raw_name = tm.group(1).strip()
-                    fruit_name = re.sub(r'\s*\(.*?\)\s*$', '', raw_name).strip().lower()
-                    fruit_name = re.sub(r'^permanent\s+', '', fruit_name)
-                    fruit_name = re.sub(r'[^\w\s\-]', '', fruit_name)
-                    fruit_name = re.sub(r'\s+', ' ', fruit_name).strip()
-                    if not fruit_name:
-                        continue
+                # 2) Components (new V2 containers)
+                if getattr(m, "components", None):
+                    comp_count += len(m.components)
+                    comp_texts = collect_text(m.components)
+                    if comp_texts and len(sample_comp) < 20:
+                        sample_comp.extend(comp_texts[:20])
+                    all_texts.extend(comp_texts)
 
-                    demand_val = None
-                    dm = re.search(r'(\d+)\s*(?:->|→|=>)\s*(\d+)', all_text)
-                    if dm:
-                        demand_val = dm.group(2)
+                # 3) Plain content
+                if m.content:
+                    all_texts.append(m.content)
 
-                    val = None
-                    vm = re.search(r'(?:value|price)\s*[:=]\s*\*?\*?([\d.,]+\s*[KMB]?)', all_text, re.IGNORECASE)
-                    if vm:
-                        val = parse_value_number(vm.group(1))
-
-                    trend_label = ""
-                    tm_trend = re.search(
-                        r'(Unstable|Stable|Rising|Lowering|Fluctuating)\s*[→->]+\s*(Unstable|Stable|Rising|Lowering|Fluctuating)',
-                        all_text, re.IGNORECASE
-                    )
-                    if tm_trend:
-                        trend_label = f"{tm_trend.group(1)} → {tm_trend.group(2)}"
-
-                    prev = auto.get(fruit_name, {})
-                    prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
-                    new_val = val if val is not None else prev_val
-                    trend = int(new_val - prev_val) if prev_val and new_val else 0
-
-                    auto[fruit_name] = {
-                        "value": new_val,
-                        "icon": prev.get("icon", ""),
-                        "demand": str(demand_val) if (save_demand and demand_val is not None) else prev.get("demand", ""),
-                        "trend": trend,
-                        "trend_label": trend_label or prev.get("trend_label", ""),
-                        "updated": now,
-                    }
-                    seen_names.add(fruit_name)
-                    updated += 1
-
-                if not m.content:
+                if not all_texts:
                     continue
-                for raw_line in m.content.splitlines():
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    line_clean = re.sub(r'^[•\-*]\s*', '', line)
-                    line_clean = re.sub(r'<a?:\w+:\d+>\s*', '', line_clean)
-                    m_val = re.match(
-                        r'^(.+?)\s*[:—\-]\s*`?([\d.,]+\s*[KMB]?)`?(?:\s*\*?[+-][\d.,]+\s*[KMB]?\*?)?\s*$',
-                        line_clean, re.IGNORECASE
-                    )
-                    if not m_val:
-                        continue
-                    raw_name = m_val.group(1)
-                    val_raw = m_val.group(2)
-                    val = parse_value_number(val_raw)
-                    if val is None:
-                        continue
-                    if "permanent" in m.content.lower():
-                        continue
-                    fruit_name = re.sub(r'\s*\(.*?\)\s*$', '', raw_name).strip().lower()
-                    fruit_name = re.sub(r'[^\w\s\-]', '', fruit_name)
-                    fruit_name = re.sub(r'\s+', ' ', fruit_name).strip()
-                    if not fruit_name:
-                        continue
-                    prev = auto.get(fruit_name, {})
-                    prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
-                    trend = int(val - prev_val) if prev_val else 0
-                    auto[fruit_name] = {
-                        "value": val,
-                        "icon": prev.get("icon", ""),
-                        "demand": prev.get("demand", ""),
-                        "trend": trend,
-                        "trend_label": prev.get("trend_label", ""),
-                        "updated": now,
-                    }
-                    seen_names.add(fruit_name)
-                    updated += 1
+
+                full_text = "\n".join(all_texts)
+
+                # ---- Parse fruit name + demand / trend / value ----
+                fruit_name = None
+                tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\d+\s*of\s*\d+\)', full_text, re.IGNORECASE)
+                if tm:
+                    fruit_name = tm.group(1).strip().lower()
+                else:
+                    # try first bold/plain line as fruit name
+                    first_line = next((ln.strip() for ln in full_text.splitlines() if ln.strip()), "")
+                    if first_line and len(first_line) < 60 and not any(x in first_line.lower() for x in ("reg demand", "reg trend", "why it changed", "vote on this")):
+                        fruit_name = first_line.lower()
+
+                if not fruit_name:
+                    continue
+                fruit_name = re.sub(r'\s*\(.*?\)\s*$', '', fruit_name).strip()
+                fruit_name = re.sub(r'^permanent\s+', '', fruit_name)
+                fruit_name = re.sub(r'[^\w\s\-]', '', fruit_name)
+                fruit_name = re.sub(r'\s+', ' ', fruit_name).strip()
+                if not fruit_name or fruit_name in ("blox fruits values", "value update", "values"):
+                    continue
+
+                demand_val = None
+                dm = re.search(r'(\d+)\s*(?:->|→|=>)\s*(\d+)', full_text)
+                if dm:
+                    demand_val = dm.group(2)
+
+                val = None
+                vm = re.search(r'(?:value|price)\s*[:=]\s*\*?\*?([\d.,]+\s*[KMB]?)', full_text, re.IGNORECASE)
+                if vm:
+                    val = parse_value_number(vm.group(1))
+                if val is None:
+                    # plain "frostbound — `12,600,000,000`"
+                    vm2 = re.search(r'—\s*`?([\d.,]+\s*[KMB]?)`?', full_text)
+                    if vm2:
+                        val = parse_value_number(vm2.group(1))
+
+                trend_label = ""
+                tm_trend = re.search(
+                    r'(Unstable|Stable|Rising|Lowering|Fluctuating)\s*[→->]+\s*(Unstable|Stable|Rising|Lowering|Fluctuating)',
+                    full_text, re.IGNORECASE
+                )
+                if tm_trend:
+                    trend_label = f"{tm_trend.group(1)} → {tm_trend.group(2)}"
+
+                prev = auto.get(fruit_name, {})
+                prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
+                new_val = val if val is not None else prev_val
+                trend = int(new_val - prev_val) if prev_val and new_val else 0
+
+                auto[fruit_name] = {
+                    "value": new_val,
+                    "icon": prev.get("icon", ""),
+                    "demand": str(demand_val) if (save_demand and demand_val is not None) else prev.get("demand", ""),
+                    "trend": trend,
+                    "trend_label": trend_label or prev.get("trend_label", ""),
+                    "updated": now,
+                }
+                seen_names.add(fruit_name)
+                updated += 1
+
         except Exception as e:
             self.log(f"⚠️ AutoValue history error: {e}")
             return 0
@@ -1168,8 +1196,9 @@ class SelfBotClient(discord.Client):
         save_autovalue_config(cfg)
         self.log(
             f"✅ AutoValue synced {updated} updates from {ch} | "
-            f"msgs={msgs_count} embeds={embeds_count} | "
-            f"titles={sample_titles} | fruits={list(seen_names)[:10]}"
+            f"msgs={msgs_count} embeds={embeds_count} comps={comp_count} | "
+            f"titles={sample_titles} | fruits={list(seen_names)[:10]} | "
+            f"sample={sample_comp[:8]}"
         )
         return updated
 
