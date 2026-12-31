@@ -30,13 +30,11 @@ RE_QUOTED = re.compile(r'"([^"]*)"|(\S+)')
 RE_DICE = re.compile(r'^(\d*)d(\d+)$', re.IGNORECASE)
 RE_CUSTOM_EMOJI = re.compile(r'^<a?:(\w+):(\d+)>$')
 
-# AutoValue parsing regexes
 RE_AV_LINE = re.compile(
     r'^\s*(?:[⬆️⬇️•\-*]\s*)?(?:\*\*)?([A-Za-z0-9\s\-\(\)&]+?)(?:\*\*)?\s*[:—-]\s*\*?\*?([\d.,]+\s*[KMB]?)\*?\*?(?:\s*\*?[+-][\d.,]+\s*[KMB]?\*?)?\s*$',
     re.IGNORECASE
 )
-RE_AV_EMBED_DEMAND = re.compile(r'Reg Demand\s*\n?\s*(\d+)\s*[→\->]+\s*(\d+)', re.IGNORECASE)
-RE_AV_TITLE = re.compile(r'^\*\*(.+?)\s*\((\d+)\s*of\s*(\d+)\)\*\*', re.MULTILINE)
+RE_AV_EMBED_DEMAND = re.compile(r'(\d+)\s*(?:->|→|=>)\s*(\d+)', re.IGNORECASE)
 
 PERMANENT_HTTP_CODES = {50006, 50035, 200000}
 POLL_EMOJI = ["1️⃣","2️⃣","3️⃣","4️⃣","5️⃣","6️⃣","7️⃣","8️⃣","9️⃣","🔟"]
@@ -1023,7 +1021,7 @@ class SelfBotClient(discord.Client):
         except asyncio.CancelledError:
             return
 
-    async def sync_from_channel(self, channel_id=None, history_limit=150):
+    async def sync_from_channel(self, channel_id=None, history_limit=200):
         cfg = load_autovalue_config()
         target_id = channel_id or cfg.get("channel_id")
         save_demand = cfg.get("save_demand", True)
@@ -1056,6 +1054,7 @@ class SelfBotClient(discord.Client):
         auto = load_auto_values()
         updated = 0
         now = int(time.time())
+        seen_names = set()
 
         msgs = []
         try:
@@ -1065,40 +1064,49 @@ class SelfBotClient(discord.Client):
             self.log(f"⚠️ AutoValue history error: {e}")
             return 0
 
-        # Parse bot embeds + plain text
         for m in msgs:
-            # 1) Embed-based update messages (e.g. "Kitsune (35 of 44) / Reg Demand 10 -> 9")
             for emb in (m.embeds or []):
-                title = (emb.title or "")
-                desc = (emb.description or "")
-                combined = f"{title}\n{desc}\n{(emb.author.name if emb.author else '')}"
-                tm = RE_AV_TITLE.search(f"**{title}**") if title else None
-                dm = RE_AV_EMBED_DEMAND.search(combined)
-                if tm:
-                    fruit_name = tm.group(1).strip().lower()
-                    demand_val = None
-                    if dm:
-                        demand_val = dm.group(2)
-                    if save_demand and demand_val is not None:
-                        if fruit_name in auto:
-                            auto[fruit_name]["demand"] = str(demand_val)
-                            updated += 1
-                    elif fruit_name in auto:
-                        updated += 1
-                    if fruit_name in auto and demand_val is not None:
-                        auto[fruit_name]["demand"] = str(demand_val)
-                        auto[fruit_name]["updated"] = now
+                title = (emb.title or "").strip()
+                desc = (emb.description or "").strip()
+                footer = (emb.footer.text or "").strip() if emb.footer else ""
+                all_text = "\n".join([
+                    title, desc, footer,
+                    *[f"{f.name}\n{f.value}" for f in (emb.fields or [])]
+                ])
+                tm = re.search(r'^([A-Za-z0-9\s\-\(\)\']+?)\s*\(\d+\s*of\s*\d+\)', title, re.IGNORECASE)
+                fruit_name = tm.group(1).strip().lower() if tm else title.lower()
+                fruit_name = re.sub(r'\s*\(.*?\)\s*$', '', fruit_name).strip()
+                if not fruit_name:
+                    continue
+                demand_val = None
+                dm = re.search(r'(\d+)\s*(?:->|→|=>)\s*(\d+)', all_text)
+                if dm:
+                    demand_val = dm.group(2)
+                val = None
+                vm = re.search(r'(?:value|price)\s*[:=]\s*\*?\*?([\d.,]+\s*[KMB]?)', all_text, re.IGNORECASE)
+                if vm:
+                    val = parse_value_number(vm.group(1))
+                prev = auto.get(fruit_name, {})
+                prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
+                new_val = val if val is not None else prev_val
+                trend = int(new_val - prev_val) if prev_val and new_val else 0
+                auto[fruit_name] = {
+                    "value": new_val,
+                    "icon": prev.get("icon", ""),
+                    "demand": str(demand_val) if (save_demand and demand_val is not None) else prev.get("demand", ""),
+                    "trend": trend,
+                    "updated": now,
+                }
+                seen_names.add(fruit_name)
+                updated += 1
 
-            # 2) Plain text bullet lines
             if not m.content:
                 continue
-            text = m.content
-            in_perm = "permanent" in text.lower()
-            for raw_line in text.splitlines():
+            in_perm = "permanent" in m.content.lower()
+            for raw_line in m.content.splitlines():
                 line = raw_line.strip()
                 if not line:
                     continue
-                # Example: "• frostbound — `12,600,000,000`"
                 m_line = RE_AV_LINE.match(line)
                 if not m_line:
                     continue
@@ -1108,9 +1116,7 @@ class SelfBotClient(discord.Client):
                 name = re.sub(r'\(.*?\)', '', name).strip()
                 name = re.sub(r'\s+', ' ', name)
                 val = parse_value_number(val_raw)
-                if val is None:
-                    continue
-                if in_perm:
+                if val is None or in_perm:
                     continue
                 prev = auto.get(name, {})
                 prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
@@ -1122,18 +1128,14 @@ class SelfBotClient(discord.Client):
                     "trend": trend,
                     "updated": now,
                 }
+                seen_names.add(name)
                 updated += 1
-
-            # 3) Demand text lines like "(High)" / "Demand: High"
-            dm_text = re.search(r'demand\s*[:=-]\s*([^\n]+)', text, re.IGNORECASE)
-            if dm_text and save_demand:
-                pass
 
         save_auto_values(auto)
         merge_values()
         cfg["last_sync"] = now
         save_autovalue_config(cfg)
-        self.log(f"✅ AutoValue synced {updated} updates from {ch}")
+        self.log(f"✅ AutoValue synced {updated} updates from {ch} | fruits={list(seen_names)[:10]}")
         return updated
 
     async def _cmd_autovalue(self, message, parts, cmd_content):
@@ -1189,7 +1191,6 @@ class SelfBotClient(discord.Client):
                 f"Save demand: {cfg['save_demand']}"))
             return
 
-        # default: run sync now
         await message.channel.send(info_text(self.lang, "🔄 Syncing from channel...", "🔄 Syncing from channel..."))
         n = await self.sync_from_channel()
         ch_id = cfg.get("channel_id")
