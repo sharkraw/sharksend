@@ -223,10 +223,11 @@ export default function Page() {
                   <RefreshCw size={14} /> Sync Auto Values Now
                 </button>
                 <span className="text-gray-400 text-xs">
-                  {syncStatus.time ? `Last sync: ${new Date(syncStatus.time * 1000).toLocaleTimeString()} (${syncStatus.count} fruits)` : "Never synced"}
+                  {syncStatus.time
+                    ? `Last sync: ${new Date(syncStatus.time * 1000).toLocaleTimeString()} (${syncStatus.count} fruits)`
+                    : "Never synced"}
                 </span>
               </div>
-              <div className="text-xs text-gray-400">Auto every 15 min</div>
             </div>
 
             <div className="flex gap-2">
