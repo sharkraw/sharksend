@@ -22,80 +22,16 @@ from bot_engine import (
     save_manual_values,
     load_auto_values,
     save_auto_values,
+    load_autovalue_config,
+    save_autovalue_config,
     merge_values,
 )
 
-AUTO_SYNC_INTERVAL = int(os.getenv("AUTO_SYNC_INTERVAL", "900"))
 LAST_SYNC = {"time": 0, "count": 0, "ok": False}
-
-
-async def sync_blox_values():
-    import aiohttp
-    url = "https://raw.githubusercontent.com/testxu-2016/blox-fruits-values-json/main/values.json"
-
-    try:
-        async with aiohttp.ClientSession() as s:
-            async with s.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"}) as r:
-                print(f"[sync] HTTP {r.status}")
-                if r.status != 200:
-                    LAST_SYNC["ok"] = False
-                    return
-                data = await r.json()
-    except Exception as e:
-        print(f"[sync] failed: {e}")
-        LAST_SYNC["ok"] = False
-        return
-
-    items = data if isinstance(data, list) else data.get("data") or data.get("fruits") or []
-    if not isinstance(items, list):
-        print(f"[sync] unexpected payload type: {type(data)}")
-        LAST_SYNC["ok"] = False
-        return
-
-    old = load_auto_values()
-    new_auto = {}
-    for row in items:
-        if not isinstance(row, dict):
-            continue
-        name = str(row.get("slug") or row.get("name") or row.get("fruit") or "").strip().lower()
-        if not name:
-            continue
-        val = row.get("value") or row.get("physical_value") or row.get("price") or 0
-        try:
-            val = float(val)
-        except Exception:
-            val = 0
-        demand = str(row.get("demand") or row.get("demand_text") or "")
-        icon = str(row.get("emoji") or row.get("icon") or "")
-        prev = old.get(name, {})
-        prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
-        trend = int(val - prev_val) if prev_val else 0
-        new_auto[name] = {
-            "value": val,
-            "icon": icon,
-            "demand": demand,
-            "trend": trend,
-            "updated": int(time.time()),
-        }
-
-    save_auto_values(new_auto)
-    merge_values()
-    LAST_SYNC["time"] = int(time.time())
-    LAST_SYNC["count"] = len(new_auto)
-    LAST_SYNC["ok"] = True
-    ist = time.gmtime(time.time() + 19800)
-    print(f"[{time.strftime('%H:%M:%S', ist)} IST] ✅ Synced {len(new_auto)} auto values")
-
-
-async def sync_loop():
-    while True:
-        await sync_blox_values()
-        await asyncio.sleep(AUTO_SYNC_INTERVAL)
 
 
 @asynccontextmanager
 async def lifespan(app):
-    asyncio.create_task(sync_loop())
     for tok in load_tokens():
         try:
             await manager.start_client(tok)
@@ -239,13 +175,30 @@ def del_manual_value(fruit: str):
 
 @app.post("/api/sync")
 async def sync_now():
-    await sync_blox_values()
+    total = 0
+    for c in manager.clients:
+        try:
+            if c.is_ready():
+                total += await c.sync_from_channel()
+        except Exception as e:
+            print(f"[sync] client error: {e}")
+    cfg = load_autovalue_config()
+    LAST_SYNC["time"] = int(time.time())
+    LAST_SYNC["count"] = len(load_auto_values())
+    LAST_SYNC["ok"] = total > 0 or len(load_auto_values()) > 0
+    cfg["last_sync"] = LAST_SYNC["time"]
+    save_autovalue_config(cfg)
     return {"ok": LAST_SYNC["ok"], "count": LAST_SYNC["count"], "time": LAST_SYNC["time"]}
 
 
 @app.get("/api/sync/status")
 def sync_status():
-    return LAST_SYNC
+    cfg = load_autovalue_config()
+    return {
+        "time": cfg.get("last_sync", 0),
+        "count": len(load_auto_values()),
+        "ok": bool(cfg.get("last_sync", 0)),
+    }
 
 
 @app.get("/api/demands")
