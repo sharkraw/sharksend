@@ -1064,6 +1064,14 @@ class SelfBotClient(discord.Client):
             self.log(f"⚠️ AutoValue history error: {e}")
             return 0
 
+        def clean_name(raw):
+            n = raw.strip().lower()
+            n = re.sub(r'^permanent\s+', '', n)
+            n = re.sub(r'\(.*?\)', '', n)
+            n = re.sub(r'[^\w\s\-]', '', n)
+            n = re.sub(r'\s+', ' ', n).strip()
+            return n
+
         for m in msgs:
             for emb in (m.embeds or []):
                 title = (emb.title or "").strip()
@@ -1073,15 +1081,15 @@ class SelfBotClient(discord.Client):
                     title, desc, footer,
                     *[f"{f.name}\n{f.value}" for f in (emb.fields or [])]
                 ])
-                tm = re.search(r'^([A-Za-z0-9\s\-\(\)\']+?)\s*\(\d+\s*of\s*\d+\)', title, re.IGNORECASE)
-                fruit_name = tm.group(1).strip().lower() if tm else title.lower()
-                fruit_name = re.sub(r'\s*\(.*?\)\s*$', '', fruit_name).strip()
+                tm = re.search(r'^(.+?)\s*\(\d+\s*of\s*\d+\)', title, re.IGNORECASE)
+                if not tm:
+                    continue
+                raw_name = tm.group(1).strip()
+                fruit_name = clean_name(raw_name)
                 if not fruit_name:
                     continue
-                demand_val = None
                 dm = re.search(r'(\d+)\s*(?:->|→|=>)\s*(\d+)', all_text)
-                if dm:
-                    demand_val = dm.group(2)
+                demand_val = dm.group(2) if dm else None
                 val = None
                 vm = re.search(r'(?:value|price)\s*[:=]\s*\*?\*?([\d.,]+\s*[KMB]?)', all_text, re.IGNORECASE)
                 if vm:
@@ -1107,28 +1115,33 @@ class SelfBotClient(discord.Client):
                 line = raw_line.strip()
                 if not line:
                     continue
-                m_line = RE_AV_LINE.match(line)
-                if not m_line:
+                line_clean = re.sub(r'^[•\-*]\s*', '', line)
+                line_clean = re.sub(r'<a?:\w+:\d+>\s*', '', line_clean)
+                m_val = re.match(
+                    r'^(.+?)\s*[:—\-]\s*`?([\d.,]+\s*[KMB]?)`?(?:\s*\*?[+-][\d.,]+\s*[KMB]?\*?)?\s*$',
+                    line_clean, re.IGNORECASE
+                )
+                if not m_val:
                     continue
-                name = m_line.group(1).strip().lower()
-                val_raw = m_line.group(2).strip()
-                name = re.sub(r'^permanent\s+', '', name) if in_perm else name
-                name = re.sub(r'\(.*?\)', '', name).strip()
-                name = re.sub(r'\s+', ' ', name)
+                raw_name = m_val.group(1)
+                val_raw = m_val.group(2)
                 val = parse_value_number(val_raw)
                 if val is None or in_perm:
                     continue
-                prev = auto.get(name, {})
+                fruit_name = clean_name(raw_name)
+                if not fruit_name:
+                    continue
+                prev = auto.get(fruit_name, {})
                 prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
                 trend = int(val - prev_val) if prev_val else 0
-                auto[name] = {
+                auto[fruit_name] = {
                     "value": val,
                     "icon": prev.get("icon", ""),
                     "demand": prev.get("demand", ""),
                     "trend": trend,
                     "updated": now,
                 }
-                seen_names.add(name)
+                seen_names.add(fruit_name)
                 updated += 1
 
         save_auto_values(auto)
