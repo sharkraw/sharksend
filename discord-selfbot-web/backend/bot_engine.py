@@ -34,7 +34,6 @@ RE_AV_LINE = re.compile(
     r'^\s*(?:[⬆️⬇️•\-*]\s*)?(?:\*\*)?([A-Za-z0-9\s\-\(\)&]+?)(?:\*\*)?\s*[:—-]\s*\*?\*?([\d.,]+\s*[KMB]?)\*?\*?(?:\s*\*?[+-][\d.,]+\s*[KMB]?\*?)?\s*$',
     re.IGNORECASE
 )
-RE_AV_EMBED_DEMAND = re.compile(r'(\d+)\s*(?:->|→|=>)\s*(\d+)', re.IGNORECASE)
 
 PERMANENT_HTTP_CODES = {50006, 50035, 200000}
 POLL_EMOJI = ["1️⃣","2️⃣","3️⃣","4️⃣","5️⃣","6️⃣","7️⃣","8️⃣","9️⃣","🔟"]
@@ -1094,6 +1093,10 @@ class SelfBotClient(discord.Client):
                 vm = re.search(r'(?:value|price)\s*[:=]\s*\*?\*?([\d.,]+\s*[KMB]?)', all_text, re.IGNORECASE)
                 if vm:
                     val = parse_value_number(vm.group(1))
+                trend_label = ""
+                tm_trend = re.search(r'(Unstable|Stable|Rising|Lowering|Fluctuating)\s*[→->]+\s*(Unstable|Stable|Rising|Lowering|Fluctuating)', all_text, re.IGNORECASE)
+                if tm_trend:
+                    trend_label = f"{tm_trend.group(1)} → {tm_trend.group(2)}"
                 prev = auto.get(fruit_name, {})
                 prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
                 new_val = val if val is not None else prev_val
@@ -1103,6 +1106,7 @@ class SelfBotClient(discord.Client):
                     "icon": prev.get("icon", ""),
                     "demand": str(demand_val) if (save_demand and demand_val is not None) else prev.get("demand", ""),
                     "trend": trend,
+                    "trend_label": trend_label or prev.get("trend_label", ""),
                     "updated": now,
                 }
                 seen_names.add(fruit_name)
@@ -1139,6 +1143,7 @@ class SelfBotClient(discord.Client):
                     "icon": prev.get("icon", ""),
                     "demand": prev.get("demand", ""),
                     "trend": trend,
+                    "trend_label": prev.get("trend_label", ""),
                     "updated": now,
                 }
                 seen_names.add(fruit_name)
