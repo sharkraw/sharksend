@@ -31,13 +31,13 @@ LAST_SYNC = {"time": 0, "count": 0, "ok": False}
 
 async def sync_blox_values():
     import aiohttp
-    url = os.getenv("BLOX_VALUES_URL", "https://bloxstock.xyz/api/fruits")
+    url = "https://raw.githubusercontent.com/testxu-2016/blox-fruits-values-json/main/values.json"
 
     try:
         async with aiohttp.ClientSession() as s:
             async with s.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"}) as r:
+                print(f"[sync] HTTP {r.status}")
                 if r.status != 200:
-                    print(f"[sync] HTTP {r.status}")
                     LAST_SYNC["ok"] = False
                     return
                 data = await r.json()
@@ -48,7 +48,7 @@ async def sync_blox_values():
 
     items = data if isinstance(data, list) else data.get("data") or data.get("fruits") or []
     if not isinstance(items, list):
-        print("[sync] unexpected payload")
+        print(f"[sync] unexpected payload type: {type(data)}")
         LAST_SYNC["ok"] = False
         return
 
@@ -57,7 +57,7 @@ async def sync_blox_values():
     for row in items:
         if not isinstance(row, dict):
             continue
-        name = str(row.get("name") or row.get("fruit") or row.get("slug") or "").strip().lower()
+        name = str(row.get("slug") or row.get("name") or row.get("fruit") or "").strip().lower()
         if not name:
             continue
         val = row.get("value") or row.get("physical_value") or row.get("price") or 0
@@ -65,7 +65,7 @@ async def sync_blox_values():
             val = float(val)
         except Exception:
             val = 0
-        demand = str(row.get("demand") or row.get("demand_score") or "")
+        demand = str(row.get("demand") or row.get("demand_text") or "")
         icon = str(row.get("emoji") or row.get("icon") or "")
         prev = old.get(name, {})
         prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
