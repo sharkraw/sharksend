@@ -31,21 +31,43 @@ LAST_SYNC = {"time": 0, "count": 0, "ok": False}
 
 async def sync_blox_values():
     import aiohttp
-    url = os.getenv("BLOX_VALUES_URL", "https://bloxfruitsvalues.com/api/v1/values")
+    primary_url = os.getenv("BLOX_VALUES_URL", "https://bloxfruitsvalues.com/api/v1/values")
+    fallback_url = "https://raw.githubusercontent.com/testxu-2016/blox-fruits-values-json/main/values.json"
+
+    data = None
+    used_fallback = False
+
+    # Try primary with short timeout
     try:
         async with aiohttp.ClientSession() as s:
-            async with s.get(url, timeout=20) as r:
-                if r.status != 200:
-                    print(f"[sync] HTTP {r.status}")
-                    LAST_SYNC["ok"] = False
-                    return
-                data = await r.json()
+            async with s.get(primary_url, timeout=8, headers={"User-Agent": "Mozilla/5.0"}) as r:
+                if r.status == 200:
+                    data = await r.json()
+                    print("[sync] primary OK")
+                else:
+                    print(f"[sync] primary HTTP {r.status}")
     except Exception as e:
-        print(f"[sync] failed: {e}")
-        LAST_SYNC["ok"] = False
-        return
+        print(f"[sync] primary failed: {e}")
 
-    items = data.get("data") if isinstance(data, dict) else data
+    # Fallback to GitHub raw JSON
+    if data is None:
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.get(fallback_url, timeout=15) as r:
+                    if r.status == 200:
+                        data = await r.json()
+                        used_fallback = True
+                        print("[sync] fallback OK")
+                    else:
+                        print(f"[sync] fallback HTTP {r.status}")
+                        LAST_SYNC["ok"] = False
+                        return
+        except Exception as e:
+            print(f"[sync] fallback failed: {e}")
+            LAST_SYNC["ok"] = False
+            return
+
+    items = data if isinstance(data, list) else data.get("data") or data.get("fruits") or []
     if not isinstance(items, list):
         print("[sync] unexpected payload")
         LAST_SYNC["ok"] = False
@@ -56,10 +78,10 @@ async def sync_blox_values():
     for row in items:
         if not isinstance(row, dict):
             continue
-        name = str(row.get("name") or row.get("fruit") or "").strip().lower()
+        name = str(row.get("slug") or row.get("name") or row.get("fruit") or "").strip().lower()
         if not name:
             continue
-        val = row.get("value") or row.get("price") or 0
+        val = row.get("value") or row.get("physical_value") or row.get("price") or 0
         try:
             val = float(val)
         except Exception:
@@ -83,7 +105,8 @@ async def sync_blox_values():
     LAST_SYNC["count"] = len(new_auto)
     LAST_SYNC["ok"] = True
     ist = time.gmtime(time.time() + 19800)
-    print(f"[{time.strftime('%H:%M:%S', ist)} IST] ✅ Synced {len(new_auto)} auto values")
+    src = "fallback" if used_fallback else "primary"
+    print(f"[{time.strftime('%H:%M:%S', ist)} IST] ✅ Synced {len(new_auto)} auto values ({src})")
 
 
 async def sync_loop():
