@@ -1,4 +1,0 @@
-VALUES_FILE = "fruit_values.json"
-DEMANDS_FILE = "fruit_demands.json"
-MANUAL_VALUES_FILE = "manual_values.json"
-AUTO_VALUES_FILE = "auto_values.json"
