@@ -699,24 +699,32 @@ class SelfBotClient(discord.Client):
                         await channel.send(text or "", file=discord.File(file_path))
                     else:
                         await channel.send(text or "")
-                except discord.Forbidden:
-                    self._cleanup_sender(channel.id, gen, file_path, drop_permanently=True)
+                except discord.Forbidden as e:
+                    self.log(f"⚠️ Sender {channel.id} Forbidden: {e}")
+                    self._cleanup_sender(channel.id, gen, file_path, drop_permanently=False)
                     return
-                except discord.NotFound:
-                    self._cleanup_sender(channel.id, gen, file_path, drop_permanently=True)
+                except discord.NotFound as e:
+                    self.log(f"⚠️ Sender {channel.id} NotFound: {e}")
+                    self._cleanup_sender(channel.id, gen, file_path, drop_permanently=False)
                     return
                 except discord.HTTPException as e:
+                    if getattr(e, "status", None) == 429:
+                        retry = getattr(e, "retry_after", 5) or 5
+                        self.log(f"⏳ Sender {channel.id} rate limited, waiting {retry}s")
+                        await asyncio.sleep(retry + 2)
+                        continue
                     if e.code in PERMANENT_HTTP_CODES:
-                        self._cleanup_sender(channel.id, gen, file_path, drop_permanently=True)
+                        self.log(f"⚠️ Sender {channel.id} HTTP {e.code}: {e}")
+                        self._cleanup_sender(channel.id, gen, file_path, drop_permanently=False)
                         return
-                except Exception:
-                    pass
+                except Exception as e:
+                    self.log(f"⚠️ Sender {channel.id} error: {e}")
                 wait = delay + (random.uniform(-jitter, jitter) if jitter else 0)
-                await asyncio.sleep(max(0.5, wait))
+                await asyncio.sleep(max(1.0, wait))
         except asyncio.CancelledError:
             return
         except Exception as e:
-            print(f"[sender] {e}")
+            self.log(f"[sender] {e}")
 
     async def on_ready(self):
         self.start_time = time.time()
