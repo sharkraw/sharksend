@@ -691,6 +691,7 @@ class SelfBotClient(discord.Client):
 
     async def infinite_auto_sender(self, channel, delay, text, jitter, file_path, gen):
         try:
+            await asyncio.sleep(random.uniform(0.5, 1.5))
             while not self._shutting_down and self.active:
                 if self._sender_gen.get(channel.id, 0) != gen:
                     return
@@ -699,22 +700,31 @@ class SelfBotClient(discord.Client):
                         await channel.send(text or "", file=discord.File(file_path))
                     else:
                         await channel.send(text or "")
+                except discord.NotFound as e:
+                    if getattr(e, "code", None) == 10008:
+                        self.log(f"♻️ Sender {channel.id} 10008 retry")
+                    else:
+                        self.log(f"⚠️ Sender {channel.id} NotFound {e.code}: {e}")
+                    wait = delay + (random.uniform(-jitter, jitter) if jitter else 0)
+                    await asyncio.sleep(max(2.0, wait))
+                    continue
                 except discord.Forbidden as e:
                     self.log(f"⚠️ Sender {channel.id} Forbidden: {e}")
                     self._cleanup_sender(channel.id, gen, file_path, drop_permanently=False)
                     return
-                except discord.NotFound as e:
-                    self.log(f"⚠️ Sender {channel.id} NotFound: {e}")
-                    self._cleanup_sender(channel.id, gen, file_path, drop_permanently=False)
-                    return
                 except discord.HTTPException as e:
-                    if getattr(e, "status", None) == 429:
+                    if getattr(e, "status", None) == 429 or getattr(e, "code", None) == 429:
                         retry = getattr(e, "retry_after", 5) or 5
                         self.log(f"⏳ Sender {channel.id} rate limited, waiting {retry}s")
-                        await asyncio.sleep(retry + 2)
+                        await asyncio.sleep(float(retry) + 2)
                         continue
+                    if getattr(e, "code", None) == 10008:
+                        self.log(f"♻️ Sender {channel.id} 10008 retry")
+                        wait = delay + (random.uniform(-jitter, jitter) if jitter else 0)
+                        await asyncio.sleep(max(2.0, wait))
+                        continue
+                    self.log(f"⚠️ Sender {channel.id} HTTP {e.code}: {e}")
                     if e.code in PERMANENT_HTTP_CODES:
-                        self.log(f"⚠️ Sender {channel.id} HTTP {e.code}: {e}")
                         self._cleanup_sender(channel.id, gen, file_path, drop_permanently=False)
                         return
                 except Exception as e:
