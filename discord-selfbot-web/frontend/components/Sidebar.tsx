@@ -12,7 +12,7 @@ export default function Sidebar({ tab, setTab }: { tab: string; setTab: (t: stri
   return (
     <aside className="w-60 bg-panel border-r border-border min-h-screen p-4">
       <div className="text-xl font-bold mb-8">
-        <span className="text-accent">Self</span>Bot
+        <span className="text-accent">Shark</span>Send
       </div>
       <nav className="space-y-1">
         {items.map(({ key, label, icon: Icon }) => (
