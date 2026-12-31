@@ -9,7 +9,7 @@ import shutil
 import traceback
 from datetime import timedelta
 
-# ===================== CONFIG ======================
+# ===================== CONFIG =====================
 TOKENS_FILE = "tokens.json"
 FULL_ACCESS_FILE = "full_access.json"
 VALUES_FILE = "fruit_values.json"
