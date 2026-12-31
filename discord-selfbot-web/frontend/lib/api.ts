@@ -15,7 +15,7 @@ export const api = {
     req("/api/clients", { method: "POST", body: JSON.stringify({ token }) }),
   removeClient: (index: number) =>
     req(`/api/clients/${index}`, { method: "DELETE" }),
-  getValues: () => req<Record<string, number>>("/api/values"),
+  getValues: () => req<any>("/api/values"),
   setValue: (fruit: string, value: number, emoji?: string) =>
     req("/api/values", { method: "POST", body: JSON.stringify({ fruit, value, emoji }) }),
   delValue: (fruit: string) =>
