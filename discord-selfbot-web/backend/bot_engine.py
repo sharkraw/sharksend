@@ -41,7 +41,6 @@ EIGHT_BALL = [
     "My sources say no.", "Outlook not so good.",
     "Very doubtful.",
 ]
-
 ROASTS = [
     "Your keyboard misses you. It's been waiting for you to type something useful.",
     "You have the personality of a default Discord avatar.",
@@ -73,7 +72,6 @@ DEFAULT_EMOJIS = {
     "sender": "", "afk": "",
 }
 
-
 def load_emojis_config():
     if not os.path.exists(EMOJIS_CONFIG_FILE):
         save_emojis_config(DEFAULT_EMOJIS)
@@ -88,14 +86,12 @@ def load_emojis_config():
     except Exception:
         return dict(DEFAULT_EMOJIS)
 
-
 def save_emojis_config(config):
     try:
         with open(EMOJIS_CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(config, f, indent=2, ensure_ascii=False)
     except Exception:
         pass
-
 
 def load_tokens():
     try:
@@ -104,14 +100,12 @@ def load_tokens():
     except Exception:
         return []
 
-
 def save_tokens(tokens):
     try:
         with open(TOKENS_FILE, "w") as f:
             json.dump(tokens, f, indent=2)
     except Exception:
         pass
-
 
 def load_full_access():
     try:
@@ -121,14 +115,12 @@ def load_full_access():
     except Exception:
         return "", []
 
-
 def save_full_access(main_token, full_access_tokens):
     try:
         with open(FULL_ACCESS_FILE, "w") as f:
             json.dump({"main_token": main_token.strip(), "full_access_tokens": full_access_tokens}, f, indent=2)
     except Exception:
         pass
-
 
 def load_values():
     try:
@@ -137,14 +129,12 @@ def load_values():
     except Exception:
         return {}
 
-
 def save_values(values):
     try:
         with open(VALUES_FILE, "w") as f:
             json.dump(values, f, indent=2)
     except Exception:
         pass
-
 
 def load_demands():
     try:
@@ -156,14 +146,12 @@ def load_demands():
     except Exception:
         return {}
 
-
 def save_demands(demands):
     try:
         with open(DEMANDS_FILE, "w") as f:
             json.dump(demands, f, indent=2, ensure_ascii=False)
     except Exception:
         pass
-
 
 def parse_value_number(text):
     t = text.lower().replace(",", "").replace(" ", "").strip()
@@ -181,13 +169,11 @@ def parse_value_number(text):
     except ValueError:
         return None
 
-
 def format_value(v):
     try:
         return f"{v:,.0f}"
     except Exception:
         return str(v)
-
 
 def parse_duration(text, strict=False):
     if strict and not RE_DURATION_STRICT.match(text.strip()):
@@ -200,10 +186,8 @@ def parse_duration(text, strict=False):
         elif unit == 'h': total += n * 3600
     return total
 
-
 def fancy_text(text):
     return text.translate(_FANCY_TABLE)
-
 
 def parse_indices(args, max_n):
     result = set()
@@ -223,37 +207,30 @@ def parse_indices(args, max_n):
                 result.add(int(piece))
     return {n for n in result if 1 <= n <= max_n}
 
-
 def _truncate(text, limit=1900):
     text = text or "—"
     return text if len(text) <= limit else text[:limit - 10] + "\n..."
 
-
 EMOJIS_CONFIG = load_emojis_config()
-
 
 def ok_text(lang, ar, en):
     e = EMOJIS_CONFIG.get("ok", "")
     space = " " if e else ""
     return _truncate(f"{e}{space}" + (ar if lang == "ar" else en))
 
-
 def err_text(lang, ar, en):
     e = EMOJIS_CONFIG.get("error", "")
     space = " " if e else ""
     return _truncate(f"{e}{space}" + (ar if lang == "ar" else en))
-
 
 def info_text(lang, ar, en):
     e = EMOJIS_CONFIG.get("info", "")
     space = " " if e else ""
     return _truncate(f"{e}{space}" + (ar if lang == "ar" else en))
 
-
 def list_text(title, lines):
     body = "\n".join(lines) if lines else "—"
     return _truncate(f"**{title}**\n{body}")
-
 
 async def paginate_text(channel, entries, title, per_page=5, lang="en", author=None):
     if not entries:
@@ -274,11 +251,9 @@ async def paginate_text(channel, entries, title, per_page=5, lang="en", author=N
     except Exception:
         return
     current = 0
-
     def check(reaction, user):
         return (author is None or user == author) and reaction.message.id == msg.id \
                and str(reaction.emoji) in ("◀️", "▶️", "❌")
-
     while True:
         try:
             reaction, user = await msg.client.wait_for('reaction_add', timeout=60.0, check=check)
@@ -299,7 +274,6 @@ async def paginate_text(channel, entries, title, per_page=5, lang="en", author=N
             return
         try: await msg.remove_reaction(emoji, user)
         except Exception: pass
-
 
 # ===================== BOT MANAGER =====================
 class BotManager:
@@ -347,12 +321,10 @@ class BotManager:
 
     def track_login(self, task, label):
         self._login_tasks.append(task)
-
         def _done(t):
             if t.cancelled(): return
             exc = t.exception()
             if exc: print(f"⚠️ Login task '{label}' failed: {exc!r}")
-
         task.add_done_callback(_done)
 
     async def start_client(self, token):
@@ -361,7 +333,6 @@ class BotManager:
         task = asyncio.create_task(c.start(token))
         self.track_login(task, token[:10] + "...")
         return c
-
 
 manager = BotManager()
 
@@ -438,26 +409,19 @@ SECTIONS_DATA = {
     ],
 }
 
-
 class _FakeChannelProxy:
     def __init__(self, real_channel):
         self._real = real_channel
-
     def __getattr__(self, name):
         return getattr(self._real, name)
-
     async def send(self, *args, **kwargs):
         return await self._real.send(*args, **kwargs)
-
     async def fetch_message(self, *args, **kwargs):
         return await self._real.fetch_message(*args, **kwargs)
-
     def typing(self):
         return self._real.typing()
-
     def history(self, *args, **kwargs):
         return self._real.history(*args, **kwargs)
-
 
 class FakeMessage:
     def __init__(self, author, channel, content, guild, jump_url="#"):
@@ -465,14 +429,11 @@ class FakeMessage:
         self.guild = guild; self.id = random.randint(1, 10**9)
         self.reference = None; self.jump_url = jump_url
         self.mentions = []; self.attachments = []; self._deleted = False
-
     async def reply(self, content=None, **kwargs):
         if content is None: content = "—"
         return await self.channel.send(str(content))
-
     async def delete(self):
         self._deleted = True
-
 
 class SelfBotClient(discord.Client):
     def __init__(self, token, *args, **kwargs):
@@ -519,7 +480,7 @@ class SelfBotClient(discord.Client):
         self._logs = []
 
     def log(self, msg):
-        ist = time.gmtime(time.time() + 19800)  # UTC + 5:30 = IST
+        ist = time.gmtime(time.time() + 19800)
         line = f"[{time.strftime('%H:%M:%S', ist)} IST] {msg}"
         self._logs.append(line)
         if len(self._logs) > 300:
@@ -1056,7 +1017,6 @@ class SelfBotClient(discord.Client):
         if len(split) != 2:
             await message.channel.send(err_text(self.lang, "Use `for`", "Use `for`")); return
         your_raw, their_raw = split[0].strip(), split[1].strip()
-
         def parse_side(s):
             items = []
             for tok in s.split(','):
@@ -1066,7 +1026,6 @@ class SelfBotClient(discord.Client):
                 if m: items.append((float(m.group(1)), m.group(2).strip()))
                 else: items.append((1.0, tok))
             return items
-
         def side_val(items):
             total, bd, miss = 0, [], []
             for qty, fruit in items:
@@ -1075,7 +1034,6 @@ class SelfBotClient(discord.Client):
                     total += v; bd.append((qty, fruit, v))
                 else: miss.append(fruit)
             return total, bd, miss
-
         yi, ti = parse_side(your_raw), parse_side(their_raw)
         if not yi or not ti:
             await message.channel.send(err_text(self.lang, "Side is empty", "Side is empty")); return
@@ -1104,7 +1062,6 @@ class SelfBotClient(discord.Client):
                 suffix = f" · {demand}" if demand else ""
                 lines.append(f"• `{qty_str}x` {label} = `{format_value(v)}`{suffix}")
             return "\n".join(lines) or "—"
-
         text = (
             f"{verdict}  **Trade Calculator**\n\n"
             f"**{give_str}**\n{fmt_bd(yb)}\n**Total:** `{format_value(yt)}`\n\n"
@@ -1724,10 +1681,16 @@ class SelfBotClient(discord.Client):
         if len(parts) < 3:
             await message.channel.send(err_text(self.lang,
                 f"`{self.prefix}a <time> <msg> [channel]`", f"`{self.prefix}a <time> <msg> [channel]`")); return
-        time_str = parts[1]; total = parse_duration(time_str)
+
+        time_str = parts[1]
+        total = parse_duration(time_str)
         if total <= 0:
             await message.channel.send(err_text(self.lang, "Invalid time", "Invalid time")); return
-        raw_after = cmd_content[len(time_str):].strip()
+
+        # FIX: cmd_content starts with "a <time> <msg>", so split(maxsplit=2) removes "a" and time correctly
+        after_time = cmd_content.split(maxsplit=2)
+        raw_after = after_time[2].strip() if len(after_time) > 2 else ""
+
         target_ch, text = message.channel, raw_after
         if raw_after:
             last = raw_after.split()[-1] if raw_after.split() else ""
@@ -2358,7 +2321,6 @@ class SelfBotClient(discord.Client):
                 c.lang = new_lang; c.save_config(); count += 1
         await message.channel.send(ok_text(new_lang, f"{count}", f"{count}"))
 
-
 PROTECTED = {"exec", "exec-lang", "sync", "clone", "roleall", "token", "removetoken",
              "setmain", "addaccess", "removeaccess", "tokenlist"}
 
@@ -2422,7 +2384,6 @@ COMMAND_MAP = {
     "exec": "_cmd_exec",
     "exec-lang": "_cmd_exec_lang",
 }
-
 
 def get_client_logs(c):
     return getattr(c, "_logs", [])[-100:]
