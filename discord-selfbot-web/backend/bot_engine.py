@@ -940,6 +940,7 @@ class SelfBotClient(discord.Client):
             if self.afk_users and message.mentions: await self.check_afk(message)
             if isinstance(message.channel, discord.DMChannel) and not message.author.bot:
                 await self.handle_dm_auto_reply(message)
+            await self.check_autovalue_live(message)
             return
         content = message.content.strip()
         if not content: return
@@ -1076,6 +1077,109 @@ class SelfBotClient(discord.Client):
         except asyncio.CancelledError:
             return
 
+    def _collect_message_text(self, m):
+        parts = []
+        for emb in (m.embeds or []):
+            parts.append(emb.title or "")
+            parts.append(emb.description or "")
+            for f in (emb.fields or []):
+                parts.append(f.name or "")
+                parts.append(f.value or "")
+        if m.content:
+            parts.append(m.content)
+
+        def _w(o, d=0):
+            if d > 14 or o is None:
+                return
+            if isinstance(o, str):
+                if o.strip():
+                    parts.append(o.strip())
+                return
+            if isinstance(o, dict):
+                for k in ("content", "text", "label", "title", "description", "name", "value", "placeholder"):
+                    v = o.get(k)
+                    if isinstance(v, str) and v.strip():
+                        parts.append(v.strip())
+                for k, v in o.items():
+                    if k in ("content", "text", "label", "title", "description", "name", "value", "placeholder"):
+                        continue
+                    if isinstance(v, (dict, list)):
+                        _w(v, d + 1)
+                return
+            if isinstance(o, list):
+                for item in o:
+                    _w(item, d + 1)
+
+        raw = getattr(m, "_raw_data", None) or getattr(m, "data", None)
+        if isinstance(raw, dict) and raw.get("components"):
+            _w(raw["components"])
+        comps = getattr(m, "components", None)
+        if comps:
+            try:
+                _w([c.to_dict() if hasattr(c, "to_dict") else c for c in comps])
+            except Exception:
+                _w(comps)
+        try:
+            d = m.to_dict()
+            if isinstance(d, dict) and d.get("components"):
+                _w(d["components"])
+        except Exception:
+            pass
+        return "\n".join(p for p in parts if p)
+
+    async def check_autovalue_live(self, message):
+        cfg = load_autovalue_config()
+        ch_id = cfg.get("channel_id")
+        if not ch_id or message.channel.id != ch_id:
+            return
+        text = message.content or ""
+        if not text.strip():
+            text = self._collect_message_text(message)
+        if not text.strip():
+            return
+        auto = load_auto_values()
+        now = int(time.time())
+        card = parse_bfv_card(text)
+        if card:
+            f = card["fruit"]
+            prev = auto.get(f, {})
+            auto[f] = {
+                "value": float(prev.get("value", 0)) if isinstance(prev, dict) else 0,
+                "icon": prev.get("icon", ""),
+                "demand": card["demand"] or prev.get("demand", ""),
+                "trend": int(prev.get("trend", 0)),
+                "trend_label": card["trend_label"] or prev.get("trend_label", ""),
+                "reason": card["reason"] or prev.get("reason", ""),
+                "updated": now,
+            }
+            save_auto_values(auto)
+            merge_values()
+            cfg["last_sync"] = now
+            save_autovalue_config(cfg)
+            self.log(f"⚡ AutoValue live card: {f} ({card['trend_label']})")
+            return
+        bulk = parse_bfv_bulletin(text)
+        if bulk:
+            for entry in bulk:
+                f = entry["fruit"]
+                prev = auto.get(f, {})
+                nv = entry["value"]
+                pv = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
+                auto[f] = {
+                    "value": nv,
+                    "icon": entry["icon"] or prev.get("icon", ""),
+                    "demand": prev.get("demand", ""),
+                    "trend": int(nv - pv) if pv and nv else 0,
+                    "trend_label": prev.get("trend_label", ""),
+                    "reason": prev.get("reason", ""),
+                    "updated": now,
+                }
+            save_auto_values(auto)
+            merge_values()
+            cfg["last_sync"] = now
+            save_autovalue_config(cfg)
+            self.log(f"⚡ AutoValue live bulletin: {len(bulk)} fruits")
+
     async def sync_from_channel(self, channel_id=None, history_limit=500):
         cfg = load_autovalue_config()
         target_id = channel_id or cfg.get("channel_id")
@@ -1099,79 +1203,43 @@ class SelfBotClient(discord.Client):
         seen_names = set()
         msgs_count = 0
         raw_comp_count = 0
-        sample_raw = []
 
-        def extract_strings(obj, depth=0):
-            out = []
-            if depth > 10 or obj is None:
-                return out
-            if isinstance(obj, str):
-                if obj.strip():
-                    out.append(obj.strip())
-                return out
-            if isinstance(obj, dict):
-                for k, v in obj.items():
-                    if k in ("content", "label", "name", "value", "title", "description", "text", "placeholder", "custom_id"):
-                        if isinstance(v, str) and v.strip():
-                            out.append(v.strip())
-                    elif isinstance(v, (dict, list)):
-                        out.extend(extract_strings(v, depth + 1))
-                return out
-            if isinstance(obj, list):
-                for item in obj:
-                    out.extend(extract_strings(item, depth + 1))
-                return out
-            return out
+        def _walk_raw(o, out, d=0):
+            if d > 14 or o is None:
+                return
+            if isinstance(o, str):
+                s = o.strip()
+                if s:
+                    out.append(s)
+                return
+            if isinstance(o, dict):
+                for k in ("content", "text", "label", "title", "description", "name", "value", "placeholder"):
+                    v = o.get(k)
+                    if isinstance(v, str) and v.strip():
+                        out.append(v.strip())
+                for k, v in o.items():
+                    if k in ("content", "text", "label", "title", "description", "name", "value", "placeholder"):
+                        continue
+                    if isinstance(v, (dict, list)):
+                        _walk_raw(v, out, d + 1)
+                return
+            if isinstance(o, list):
+                for item in o:
+                    _walk_raw(item, out, d + 1)
 
-        def get_raw_components(m):
-            for attr in ("_raw_data", "data", "_data"):
-                raw = getattr(m, attr, None)
-                if isinstance(raw, dict) and raw.get("components"):
-                    return raw["components"]
-            comps = getattr(m, "components", None)
-            if comps:
-                try:
-                    return [c.to_dict() if hasattr(c, "to_dict") else c for c in comps]
-                except Exception:
-                    pass
-            return []
-
+        debug_dumped = 0
         try:
             async for m in ch.history(limit=history_limit):
                 msgs_count += 1
-                raw_comps = get_raw_components(m)
-                if raw_comps:
-                    raw_comp_count += len(raw_comps)
-
-                texts = []
-
-                for emb in (m.embeds or []):
-                    texts.append(emb.title or "")
-                    texts.append(emb.description or "")
-                    for f in (emb.fields or []):
-                        texts.append(f.name or "")
-                        texts.append(f.value or "")
-
-                if raw_comps:
-                    comp_texts = extract_strings(raw_comps)
-                    if comp_texts and len(sample_raw) < 30:
-                        sample_raw.extend(comp_texts[:30])
-                    texts.extend(comp_texts)
-
-                if m.content:
-                    texts.append(m.content)
-
-                if m.author:
-                    texts.append(str(m.author))
-
-                full_text = "\n".join(t for t in texts if t)
+                full_text = self._collect_message_text(m)
                 if not full_text.strip():
                     continue
-
-                if msgs_count <= 5:
-                    self.log(f"[AV DEBUG] msg={m.id} text={full_text[:300]!r}")
-
-                # --- 1) Trend card format ---
+                raw = getattr(m, "_raw_data", None) or getattr(m, "data", None)
+                if isinstance(raw, dict) and raw.get("components"):
+                    raw_comp_count += len(raw["components"])
+                if debug_dumped < 2:
+                    debug_dumped += 1
+                    self.log(f"[AV RAW] msg={m.id} text={full_text[:600]!r}")
                 card = parse_bfv_card(full_text)
                 if card:
                     f = card["fruit"]
@@ -1189,8 +1257,6 @@ class SelfBotClient(discord.Client):
                     seen_names.add(f)
                     updated += 1
                     continue
-
-                # --- 2) Bulletin format: • 🧊 frostbound — 12,600,000,000 ---
                 bulk = parse_bfv_bulletin(full_text)
                 if bulk:
                     for entry in bulk:
@@ -1211,7 +1277,6 @@ class SelfBotClient(discord.Client):
                         seen_names.add(f)
                         updated += 1
                     continue
-
         except Exception as e:
             self.log(f"⚠️ AutoValue history error: {e}")
             return 0
@@ -1222,7 +1287,7 @@ class SelfBotClient(discord.Client):
         save_autovalue_config(cfg)
         self.log(
             f"✅ AutoValue synced {updated} updates | msgs={msgs_count} raw_comps={raw_comp_count} | "
-            f"fruits={list(seen_names)[:15]} | sample={sample_raw[:12]}"
+            f"fruits={list(seen_names)[:15]}"
         )
         return updated
 
@@ -1420,12 +1485,10 @@ class SelfBotClient(discord.Client):
         if diff > 0: verdict = f"{EMOJIS_CONFIG.get('calc_win', '')} WIN".strip()
         elif diff < 0: verdict = f"{EMOJIS_CONFIG.get('calc_loss', '')} LOSS".strip()
         else: verdict = f"{EMOJIS_CONFIG.get('calc_tie', '')} TIE".strip()
-
         give_emoji = EMOJIS_CONFIG.get("give", "")
         give_str = f"{give_emoji} Give" if give_emoji else "Give"
         recv_emoji = EMOJIS_CONFIG.get("receive", "")
         recv_str = f"{recv_emoji} Receive" if recv_emoji else "Receive"
-
         def fmt_bd(bd):
             lines = []
             for q, f, v in bd:
