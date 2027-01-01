@@ -1,12 +1,4 @@
-import discord
-import os
-import re
-import json
-import time
-import random
-import asyncio
-import shutil
-import traceback
+import discord, os, re, json, time, random, asyncio, shutil, traceback
 from datetime import timedelta
 
 TOKENS_FILE = "tokens.json"
@@ -29,23 +21,15 @@ RE_QUOTED = re.compile(r'"([^"]*)"|(\S+)')
 RE_DICE = re.compile(r'^(\d*)d(\d+)$', re.IGNORECASE)
 RE_CUSTOM_EMOJI = re.compile(r'^<a?:(\w+):(\d+)>$')
 
-RE_AV_LINE = re.compile(
-    r'^\s*(?:[⬆️⬇️•\-*]\s*)?(?:\*\*)?([A-Za-z0-9\s\-\(\)&]+?)(?:\*\*)?\s*[:—-]\s*\*?\*?([\d.,]+\s*[KMBT]?)\*?\*?(?:\s*\*?[+-][\d.,]+\s*[KMBT]?\*?)?\s*$',
-    re.IGNORECASE
-)
-
 PERMANENT_HTTP_CODES = {50006, 50035, 200000}
 POLL_EMOJI = ["1️⃣","2️⃣","3️⃣","4️⃣","5️⃣","6️⃣","7️⃣","8️⃣","9️⃣","🔟"]
 GIVEAWAY_EMOJI = "🎉"
-EIGHT_BALL = [
-    "It is certain.", "Without a doubt.", "Yes — definitely.", "You may rely on it.",
+EIGHT_BALL = ["It is certain.", "Without a doubt.", "Yes — definitely.", "You may rely on it.",
     "Most likely.", "Outlook good.", "Signs point to yes.", "Reply hazy, try again.",
     "Ask again later.", "Better not tell you now.", "Cannot predict now.",
     "Concentrate and ask again.", "Don't count on it.", "My reply is no.",
-    "My sources say no.", "Outlook not so good.", "Very doubtful.",
-]
-ROASTS = [
-    "Your keyboard misses you. It's been waiting for you to type something useful.",
+    "My sources say no.", "Outlook not so good.", "Very doubtful."]
+ROASTS = ["Your keyboard misses you. It's been waiting for you to type something useful.",
     "You have the personality of a default Discord avatar.",
     "If procrastination were an Olympic sport, you'd still be delaying the training.",
     "You're the human equivalent of a 'skip tutorial' button.",
@@ -54,8 +38,7 @@ ROASTS = [
     "You're not stupid; you just have bad luck when thinking.",
     "You're proof that evolution can go in reverse.",
     "Your secrets are safe with me. I wasn't even listening.",
-    "You have a face for radio and a voice for silent films.",
-]
+    "You have a face for radio and a voice for silent films."]
 
 _FANCY_UPPER = "𝗔𝗕𝗖𝗗𝗘𝗙𝗚𝗛𝗜𝗝𝗞𝗟𝗠𝗡𝗢𝗣𝗤𝗥𝗦𝗧𝗨𝗩𝗪𝗫𝗬𝗭"
 _FANCY_LOWER = "𝗮𝗯𝗰𝗱𝗲𝗳𝗴𝗵𝗶𝗷𝗸𝗹𝗺𝗻𝗼𝗽𝗾𝗿𝘀𝘁𝘂𝘃𝘄𝘅𝘆𝘇"
@@ -65,11 +48,8 @@ for _i, _c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ"): _FANCY_TABLE[ord(_c)] = _
 for _i, _c in enumerate("abcdefghijklmnopqrstuvwxyz"): _FANCY_TABLE[ord(_c)] = _FANCY_LOWER[_i]
 for _i, _c in enumerate("0123456789"): _FANCY_TABLE[ord(_c)] = _FANCY_DIGIT[_i]
 
-DEFAULT_EMOJIS = {
-    "ok": "", "error": "", "info": "", "fruit": {},
-    "calc_win": "", "calc_loss": "", "calc_tie": "",
-    "give": "", "receive": "", "tax": "", "help": "", "sender": "", "afk": "",
-}
+DEFAULT_EMOJIS = {"ok": "", "error": "", "info": "", "fruit": {}, "calc_win": "", "calc_loss": "", "calc_tie": "",
+    "give": "", "receive": "", "tax": "", "help": "", "sender": "", "afk": ""}
 
 def load_emojis_config():
     if not os.path.exists(EMOJIS_CONFIG_FILE):
@@ -87,87 +67,49 @@ def save_emojis_config(c):
             json.dump(c, f, indent=2, ensure_ascii=False)
     except Exception: pass
 
-def load_tokens():
+def load_json(path, default):
     try:
-        with open(TOKENS_FILE, "r") as f: return json.load(f)
-    except Exception: return []
+        with open(path, "r", encoding="utf-8") as f: return json.load(f)
+    except Exception: return default
 
-def save_tokens(t):
+def save_json(path, data):
     try:
-        with open(TOKENS_FILE, "w") as f: json.dump(t, f, indent=2)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
     except Exception: pass
+
+def load_tokens(): return load_json(TOKENS_FILE, [])
+def save_tokens(t): save_json(TOKENS_FILE, t)
 
 def load_full_access():
-    try:
-        with open(FULL_ACCESS_FILE, "r") as f:
-            d = json.load(f)
-            return d.get("main_token", "").strip(), d.get("full_access_tokens", [])
-    except Exception: return "", []
+    d = load_json(FULL_ACCESS_FILE, {})
+    return d.get("main_token", "").strip(), d.get("full_access_tokens", [])
 
 def save_full_access(main_token, full_access_tokens):
-    try:
-        with open(FULL_ACCESS_FILE, "w") as f:
-            json.dump({"main_token": main_token.strip(), "full_access_tokens": full_access_tokens}, f, indent=2)
-    except Exception: pass
+    save_json(FULL_ACCESS_FILE, {"main_token": main_token.strip(), "full_access_tokens": full_access_tokens})
 
-def load_values():
-    try:
-        with open(VALUES_FILE, "r") as f: return json.load(f)
-    except Exception: return {}
-
-def save_values(v):
-    try:
-        with open(VALUES_FILE, "w") as f: json.dump(v, f, indent=2)
-    except Exception: pass
+def load_values(): return load_json(VALUES_FILE, {})
+def save_values(v): save_json(VALUES_FILE, v)
 
 def load_demands():
-    try:
-        with open(DEMANDS_FILE, "r") as f: d = json.load(f)
-        return {k: str(x) for k, x in d.items()} if isinstance(d, dict) else {}
-    except Exception: return {}
+    d = load_json(DEMANDS_FILE, {})
+    return {k: str(x) for k, x in d.items()} if isinstance(d, dict) else {}
 
-def save_demands(d):
-    try:
-        with open(DEMANDS_FILE, "w") as f: json.dump(d, f, indent=2, ensure_ascii=False)
-    except Exception: pass
-
-def load_manual_values():
-    try:
-        with open(MANUAL_VALUES_FILE, "r", encoding="utf-8") as f: return json.load(f)
-    except Exception: return {}
-
-def save_manual_values(d):
-    try:
-        with open(MANUAL_VALUES_FILE, "w", encoding="utf-8") as f:
-            json.dump(d, f, indent=2, ensure_ascii=False)
-    except Exception: pass
-
-def load_auto_values():
-    try:
-        with open(AUTO_VALUES_FILE, "r", encoding="utf-8") as f: return json.load(f)
-    except Exception: return {}
-
-def save_auto_values(d):
-    try:
-        with open(AUTO_VALUES_FILE, "w", encoding="utf-8") as f:
-            json.dump(d, f, indent=2, ensure_ascii=False)
-    except Exception: pass
+def save_demands(d): save_json(DEMANDS_FILE, d)
+def load_manual_values(): return load_json(MANUAL_VALUES_FILE, {})
+def save_manual_values(d): save_json(MANUAL_VALUES_FILE, d)
+def load_auto_values(): return load_json(AUTO_VALUES_FILE, {})
+def save_auto_values(d): save_json(AUTO_VALUES_FILE, d)
 
 def load_autovalue_config():
     default = {"channel_id": None, "save_demand": True, "last_sync": 0}
-    try:
-        with open(AUTOVALUE_CONFIG_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            for k, v in default.items():
-                if k not in data: data[k] = v
-            return data
-    except Exception: return default
+    data = load_json(AUTOVALUE_CONFIG_FILE, {})
+    if not isinstance(data, dict): return default
+    for k, v in default.items():
+        if k not in data: data[k] = v
+    return data
 
-def save_autovalue_config(d):
-    try:
-        with open(AUTOVALUE_CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(d, f, indent=2)
-    except Exception: pass
+def save_autovalue_config(d): save_json(AUTOVALUE_CONFIG_FILE, d)
 
 def merge_values():
     auto = load_auto_values(); manual = load_manual_values()
@@ -218,14 +160,13 @@ def _strip_md(s):
 def _norm_fruit_name(name):
     n = _strip_md(name).lower()
     n = re.sub(r'\s*\(\d+\s*of\s*\d+\)\s*$', '', n)
-    n = re.sub(r'^[^\w]+', '', n)
-    n = re.sub(r'[^\w\s\-\(\)]', ' ', n)
-    n = re.sub(r'\s+', ' ', n).strip()
     n = re.sub(r'\(permanent\)', ' permanent', n)
     n = re.sub(r'\(physical\)', ' physical', n)
     n = re.sub(r'\(regular\)', ' regular', n)
-    n = re.sub(r'^permanent\s+', 'permanent ', n)
-    return re.sub(r'\s+', ' ', n).strip()
+    n = re.sub(r'^[^\w]+', '', n)
+    n = re.sub(r'[^\w\s\-\(\)]', ' ', n)
+    n = re.sub(r'\s+', ' ', n).strip()
+    return n
 
 def resolve_fruit_key(name, auto, manual=None):
     n = _norm_fruit_name(name)
@@ -271,17 +212,9 @@ def parse_bfv_bulletin(full_text):
     return out
 
 def parse_bfv_card(full_text):
+    """Only real cards: require 'Fruit (N of M)' header."""
     if not full_text: return None
     tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\s*\d+\s*of\s*\d+\s*\)', full_text, re.IGNORECASE)
-    if not tm:
-        lines = [ln.strip() for ln in full_text.splitlines() if ln.strip()]
-        for ln in lines:
-            low = ln.lower()
-            if any(s in low for s in ("blox fruits", "value update", "reg trend", "why it changed", "vote on this")):
-                continue
-            if 2 <= len(ln) <= 60 and not re.search(r'^\d', ln):
-                tm = re.match(r'^([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)(?:\s*[-–—]\s*\d.*)?$', ln)
-                if tm: break
     if not tm: return None
     fruit = _norm_fruit_name(tm.group(1))
     if not fruit or len(fruit) < 2: return None
@@ -426,76 +359,58 @@ class BotManager:
 
 manager = BotManager()
 
-SECTIONS_DATA = {
-    "core": [
+SECTIONS_DATA = {"core": [
         "`{p}status` – Bot status", "`{p}setprefix <prefix>` – Change prefix",
         "`{p}lang ar/en/all ar/all en` – Switch language",
-        "`{p}on` / `{p}off` – Activate/deactivate",
-        "`{p}delay <seconds>` – Change delay",
+        "`{p}on` / `{p}off` – Activate/deactivate", "`{p}delay <seconds>` – Change delay",
         "`{p}a <time> <msg> [channel]` – Start auto-sender",
         "`{p}multiadd <message>` then `<delay> <channel>` lines",
         "`{p}alist` – List senders", "`{p}stop [numbers]` – Pause senders",
-        "`{p}start [numbers]` – Resume paused senders",
-        "`{p}s [numbers]` – Delete senders permanently",
-        "`{p}jitter <seconds>` – Randomize intervals",
-        "`{p}react <user_id> <emoji>` – Auto-react to user",
+        "`{p}start [numbers]` – Resume paused senders", "`{p}s [numbers]` – Delete senders permanently",
+        "`{p}jitter <seconds>` – Randomize intervals", "`{p}react <user_id> <emoji>` – Auto-react to user",
         "`{p}sh <trigger> <reply>` – Auto-reply in channels",
         "`{p}value <fruit> <value> [emoji...]` – Set fruit value",
         "`{p}value emoji <fruit> <emoji...>` – Replace emojis",
         "`{p}value addemoji <fruit> <emoji...>` – Add emojis",
         "`{p}value noemoji <fruit>` – Remove emojis",
-        "`{p}demand <fruit> <text>` – Set demand",
-        "`{p}demand list` / `remove` / `clear` – Manage demands",
+        "`{p}demand <fruit> <text>` – Set demand", "`{p}demand list` / `remove` / `clear` – Manage demands",
         "`{p}fv <fruit1> [fruit2] ...` – Get fruit value(s)",
         "`{p}calc <give> for <receive>` – Trade calculator",
-        "`{p}remind <time> <msg>` – Set reminder",
-        "`{p}del <number>` – Delete your own messages",
-        "`{p}purge <number>` – Bulk delete your messages",
-        "`{p}autovalue` – Sync values from #value-updates",
-    ],
-    "utility": [
+        "`{p}remind <time> <msg>` – Set reminder", "`{p}del <number>` – Delete your own messages",
+        "`{p}purge <number>` – Bulk delete your messages", "`{p}autovalue` – Sync values from #value-updates",
+    ], "utility": [
         "`{p}tax <amount>` – Calculate tax", "`{p}settax <percent>` – Change tax rate",
         "`{p}font <text>` – Fancy font", "`{p}av [@user]` – Avatar",
         "`{p}banner [@user]` – Banner", "`{p}userinfo [@user]` – User card",
         "`{p}afk [reason]` – AFK mode", "`{p}dm <user_id> <msg>` – Send DM",
         "`{p}serverlist` – Server list", "`{p}massdm <msg> [limit]` – Mass DM",
         "`{p}watchlist add/remove/list` – Watchlist",
-        "`{p}autoreply add/remove/list` – DM auto-reply",
-        "`{p}aidm on/off` – AI DM", "`{p}aiprompt <prompt>` – Set AI prompt",
-        "`{p}ping` – Latency", "`{p}snipe` – Last deleted message",
-        "`{p}tts <text>` – Send TTS",
+        "`{p}autoreply add/remove/list` – DM auto-reply", "`{p}aidm on/off` – AI DM",
+        "`{p}aiprompt <prompt>` – Set AI prompt", "`{p}ping` – Latency",
+        "`{p}snipe` – Last deleted message", "`{p}tts <text>` – Send TTS",
         "`{p}note save/list/get/remove` – Personal notes",
-    ],
-    "fun": [
+    ], "fun": [
         "`{p}roast [@user]` – Playful roast", "`{p}8ball <question>` – Magic 8-ball",
         "`{p}roll NdM` – Dice roll", "`{p}coinflip` – Heads or tails",
-        "`{p}choose a | b | c` – Pick one randomly",
-        "`{p}poll <q> | opt1 | opt2` – Reaction poll",
-        "`{p}gstart <time> | <prize>` – Giveaway",
-        "`{p}jumbo <emoji>` – Enlarge emoji", "`{p}weather <city>` – Weather",
-        "`{p}github <user>` – GitHub profile",
-    ],
-    "translate": [
+        "`{p}choose a | b | c` – Pick one randomly", "`{p}poll <q> | opt1 | opt2` – Reaction poll",
+        "`{p}gstart <time> | <prize>` – Giveaway", "`{p}jumbo <emoji>` – Enlarge emoji",
+        "`{p}weather <city>` – Weather", "`{p}github <user>` – GitHub profile",
+    ], "translate": [
         "`{p}tr <text>` – Translate", "`{p}tr <lang> <text>` – Translate to lang",
         "`{p}tr list` – Supported languages",
-    ],
-    "multi": [
+    ], "multi": [
         "`{p}token <token>` – Add account", "`{p}tokenlist` – List accounts",
         "`{p}removetoken <number>` – Remove account",
-    ],
-    "fullaccess": [
-        "`{p}setmain <token>` – Set main token",
-        "`{p}addaccess <token>` – Add authorized token",
+    ], "fullaccess": [
+        "`{p}setmain <token>` – Set main token", "`{p}addaccess <token>` – Add authorized token",
         "`{p}removeaccess <token>` – Remove authorized token",
-    ],
-    "exec": [
+    ], "exec": [
         "`{p}exec <targets> <command>`", "`{p}exec-lang <targets> <ar/en>`",
         "`{p}sync leave <guild_id>`", "`{p}sync send <channel_id> <message>`",
         "`{p}sync react <message_id> <emoji>`", "`{p}sync voice <channel_id>`",
         "`{p}clone full/roles/emojis/channels/messages <src> <tgt> [--delete]`",
         "`{p}roleall <role_id>`",
-    ],
-}
+    ]}
 
 class _FakeChannelProxy:
     def __init__(self, real_channel): self._real = real_channel
@@ -606,14 +521,12 @@ class SelfBotClient(discord.Client):
         if not self.config_file: return
         try:
             with open(self.config_file, "w") as f:
-                json.dump({
-                    "prefix": self.prefix, "lang": self.lang, "tax_rate": self.tax_rate,
-                    "watchlist": list(self.watchlist), "watchlist_log_channel": self.watchlist_log_channel,
-                    "auto_replies": self.auto_replies, "auto_reactions": self.auto_reactions,
-                    "sh_replies": self.sh_replies, "ai_dm_enabled": self.ai_dm_enabled,
-                    "ai_prompt": self.ai_prompt, "jitter_seconds": self.jitter_seconds,
-                    "notes": self.notes,
-                }, f)
+                json.dump({"prefix": self.prefix, "lang": self.lang, "tax_rate": self.tax_rate,
+                           "watchlist": list(self.watchlist), "watchlist_log_channel": self.watchlist_log_channel,
+                           "auto_replies": self.auto_replies, "auto_reactions": self.auto_reactions,
+                           "sh_replies": self.sh_replies, "ai_dm_enabled": self.ai_dm_enabled,
+                           "ai_prompt": self.ai_prompt, "jitter_seconds": self.jitter_seconds,
+                           "notes": self.notes}, f)
         except Exception: pass
 
     def load_senders(self):
@@ -629,9 +542,9 @@ class SelfBotClient(discord.Client):
             elif cid in self.auto_senders and not self.auto_senders[cid].done():
                 info, state = self.auto_sender_info.get(cid, {}), "active"
             else: continue
-            data.append({"channel_id": cid, "state": state,
-                         "text": info.get("text", ""), "delay": info.get("delay", 1),
-                         "jitter": info.get("jitter", 0), "file": info.get("file")})
+            data.append({"channel_id": cid, "state": state, "text": info.get("text", ""),
+                         "delay": info.get("delay", 1), "jitter": info.get("jitter", 0),
+                         "file": info.get("file")})
         if self._shutting_down and not data: return
         try:
             with open(self.senders_file, "w") as f: json.dump({"senders": data}, f, indent=2)
@@ -744,18 +657,13 @@ class SelfBotClient(discord.Client):
         if self.user is None: return
         if message.author.id == self.user.id: return
         if not message.content: return
-        self._snipe[message.channel.id] = {
-            "content": message.content, "author": str(message.author),
-            "author_id": message.author.id, "ts": time.time(),
-        }
+        self._snipe[message.channel.id] = {"content": message.content, "author": str(message.author),
+                                           "author_id": message.author.id, "ts": time.time()}
         if len(self._snipe) > 200: self._snipe.clear()
 
     def _afk_note(self, reason, since):
         elapsed = str(timedelta(seconds=int(time.time() - since)))
-        return _truncate(
-            f"-# 💤 AFK — {reason} • {elapsed}\n"
-            f"-# This is an automated message. The user is currently unavailable."
-        )
+        return _truncate(f"-# 💤 AFK — {reason} • {elapsed}\n-# This is an automated message. The user is currently unavailable.")
 
     async def on_socket_response(self, msg):
         try:
@@ -1297,14 +1205,8 @@ class SelfBotClient(discord.Client):
         raw = cmd_content[len("value"):].strip()
         if not raw:
             await message.channel.send(err_text(self.lang,
-                f"`{self.prefix}value <fruit> <value> [emoji...]`\n"
-                f"`{self.prefix}value emoji <fruit> <emoji...>`\n"
-                f"`{self.prefix}value addemoji <fruit> <emoji...>`\n"
-                f"`{self.prefix}value noemoji <fruit>`",
-                f"`{self.prefix}value <fruit> <value> [emoji...]`\n"
-                f"`{self.prefix}value emoji <fruit> <emoji...>`\n"
-                f"`{self.prefix}value addemoji <fruit> <emoji...>`\n"
-                f"`{self.prefix}value noemoji <fruit>`")); return
+                f"`{self.prefix}value <fruit> <value> [emoji...]`\n`{self.prefix}value emoji <fruit> <emoji...>`\n`{self.prefix}value addemoji <fruit> <emoji...>`\n`{self.prefix}value noemoji <fruit>`",
+                f"`{self.prefix}value <fruit> <value> [emoji...]`\n`{self.prefix}value emoji <fruit> <emoji...>`\n`{self.prefix}value addemoji <fruit> <emoji...>`\n`{self.prefix}value noemoji <fruit>`")); return
         first = parts[1].lower() if len(parts) > 1 else ""
         if first == "emoji":
             if len(parts) < 4:
@@ -1382,10 +1284,8 @@ class SelfBotClient(discord.Client):
         raw = cmd_content[len("demand"):].strip()
         if not raw:
             await message.channel.send(err_text(self.lang,
-                f"`{self.prefix}demand <fruit> <text>`\n`{self.prefix}demand list`\n"
-                f"`{self.prefix}demand remove <fruit>`\n`{self.prefix}demand clear`",
-                f"`{self.prefix}demand <fruit> <text>`\n`{self.prefix}demand list`\n"
-                f"`{self.prefix}demand remove <fruit>`\n`{self.prefix}demand clear`")); return
+                f"`{self.prefix}demand <fruit> <text>`\n`{self.prefix}demand list`\n`{self.prefix}demand remove <fruit>`\n`{self.prefix}demand clear`",
+                f"`{self.prefix}demand <fruit> <text>`\n`{self.prefix}demand list`\n`{self.prefix}demand remove <fruit>`\n`{self.prefix}demand clear`")); return
         first = parts[1].lower() if len(parts) > 1 else ""
         if first == "list":
             if not self.fruit_demands: await message.channel.send(info_text(self.lang, "No demands", "No demands")); return
@@ -1464,20 +1364,15 @@ class SelfBotClient(discord.Client):
         if sub == "clear":
             n = len(self.fruit_values); self.fruit_values.clear(); save_values(self.fruit_values)
             await message.channel.send(ok_text(self.lang, f"{n}", f"{n}")); return
-
-        # rebuild lookup from merged fruit_values + auto_values keys
         auto_data = load_auto_values()
         lookup = dict(self.fruit_values)
         for k, v in auto_data.items():
-            if k not in lookup and isinstance(v, dict):
-                lookup[k] = float(v.get("value", 0))
-
+            if k not in lookup and isinstance(v, dict): lookup[k] = float(v.get("value", 0))
         raw_queries = [q.strip() for q in raw.split(",") if q.strip()]
         if len(raw_queries) == 1:
             one = raw_queries[0]
             if " | " in one: raw_queries = [q.strip() for q in one.split("|") if q.strip()]
             elif " and " in one.lower(): raw_queries = [q.strip() for q in re.split(r'\s+and\s+', one, flags=re.IGNORECASE) if q.strip()]
-
         total, found, missing = 0, [], []
         for q in raw_queries:
             f = q.lower().strip(); hit = None
@@ -1508,7 +1403,6 @@ class SelfBotClient(discord.Client):
                         continue
             if hit: total += lookup[hit]; found.append((hit, lookup[hit]))
             else: missing.append(q)
-
         if not found and missing:
             await message.channel.send(err_text(self.lang, f"Not found: {', '.join(missing)}", f"Not found: {', '.join(missing)}")); return
         lines = []
