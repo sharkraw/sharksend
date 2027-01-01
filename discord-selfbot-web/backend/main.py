@@ -5,7 +5,6 @@ import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-
 import bot_engine as be
 
 app = FastAPI(title="SharkSend Backend")
@@ -40,9 +39,7 @@ def root():
     return {"ok": True, "service": "sharksend-backend"}
 
 # ---------- helpers ----------
-
 def _clients_list():
-    """Frontend expects an ARRAY here (it calls .reduce/.map)."""
     out = []
     for i, username, uptime, lang, prefix in be.manager.list_clients_info():
         out.append({
@@ -51,40 +48,69 @@ def _clients_list():
             "uptime": uptime,
             "lang": lang,
             "prefix": prefix,
+            "ready": i <= len(be.manager.clients) and be.manager.clients[i - 1].is_ready(),
+            "senders_active": sum(1 for t in be.manager.clients[i - 1].auto_senders.values() if not t.done()) if i <= len(be.manager.clients) else 0,
+            "senders_paused": len(be.manager.clients[i - 1].paused_senders) if i <= len(be.manager.clients) else 0,
+            "senders": [],
         })
     return out
 
+def _manual_map():
+    manual = be.load_manual_values()
+    out = {}
+    for f, info in manual.items():
+        if isinstance(info, dict):
+            out[f] = {
+                "icon": info.get("icon", ""),
+                "value": info.get("value", 0),
+                "demand": info.get("demand", ""),
+            }
+    return out
+
+def _auto_map():
+    auto = be.load_auto_values()
+    out = {}
+    for f, info in auto.items():
+        if isinstance(info, dict):
+            out[f] = {
+                "icon": info.get("icon", ""),
+                "value": info.get("value", 0),
+                "trend": info.get("trend", 0),
+                "demand": info.get("demand", ""),
+                "updated": info.get("updated", 0),
+            }
+    return out
+
 def _demands_list():
-    """Frontend expects an ARRAY here (a.reduce is not a function)."""
     demands = be.load_demands()
     values = be.load_values()
-    out = []
-    for fruit, demand in demands.items():
-        out.append({
-            "fruit": fruit,
-            "demand": demand,
-            "value": values.get(fruit, 0),
-        })
-    return out
+    return [
+        {"fruit": fruit, "demand": demand, "value": values.get(fruit, 0)}
+        for fruit, demand in demands.items()
+    ]
 
 def _values_list():
     values = be.load_values()
     demands = be.load_demands()
+    auto_raw = be.load_auto_values()
     sources = {}
     for c in be.manager.clients:
         sources.update(getattr(c, "value_sources", {}))
     out = []
     for fruit, val in values.items():
+        ai = auto_raw.get(fruit, {}) if isinstance(auto_raw, dict) else {}
         out.append({
             "fruit": fruit,
             "value": val,
             "demand": demands.get(fruit, ""),
             "source": sources.get(fruit, ""),
+            "icon": ai.get("icon", ""),
+            "trend": ai.get("trend", 0),
+            "updated": ai.get("updated", 0),
         })
     return out
 
 # ---------- CLIENTS ----------
-
 @app.get("/api/clients")
 def api_clients_get():
     return _clients_list()
@@ -131,7 +157,6 @@ async def api_clients_post(request: Request):
         existing.append(tok)
         be.save_tokens(existing)
         await be.manager.start_client(tok)
-
     return _clients_list()
 
 @app.post("/api/clients/add")
@@ -150,16 +175,69 @@ def api_clients_delete(index: int):
         be.save_tokens(tokens)
     return _clients_list()
 
-# ---------- DEMANDS / VALUES / STATUS ----------
-
-@app.get("/api/demands")
-def api_demands():
-    return _demands_list()          # ARRAY
-
+# ---------- VALUES (manual + auto for page.tsx) ----------
 @app.get("/api/values")
 def api_values():
-    return _values_list()           # ARRAY
+    return {"manual": _manual_map(), "auto": _auto_map()}
 
+@app.get("/api/values/flat")
+def api_values_flat():
+    return _values_list()
+
+@app.post("/api/values/manual")
+async def api_values_manual_add(request: Request):
+    data = await request.json()
+    fruit = (data.get("fruit") or "").strip().lower()
+    if not fruit:
+        raise HTTPException(status_code=400, detail="fruit required")
+    try:
+        value = float(data.get("value", 0))
+    except Exception:
+        value = 0
+    manual = be.load_manual_values()
+    manual[fruit] = {
+        "value": value,
+        "icon": data.get("icon", "") or manual.get(fruit, {}).get("icon", ""),
+        "demand": data.get("demand", "") or manual.get(fruit, {}).get("demand", ""),
+    }
+    be.save_manual_values(manual)
+    be.merge_values()
+    return {"ok": True, "fruit": fruit}
+
+@app.delete("/api/values/manual/{fruit}")
+def api_values_manual_del(fruit: str):
+    manual = be.load_manual_values()
+    manual.pop(fruit.lower(), None)
+    be.save_manual_values(manual)
+    be.merge_values()
+    return {"ok": True}
+
+# ---------- DEMANDS ----------
+@app.get("/api/demands")
+def api_demands():
+    return _demands_list()
+
+@app.post("/api/demands")
+async def api_demands_add(request: Request):
+    data = await request.json()
+    fruit = (data.get("fruit") or "").strip().lower()
+    text = (data.get("text") or "").strip()
+    if not fruit:
+        raise HTTPException(status_code=400, detail="fruit required")
+    demands = be.load_demands()
+    demands[fruit] = text
+    be.save_demands(demands)
+    be.merge_values()
+    return {"ok": True, "fruit": fruit, "demand": text}
+
+@app.delete("/api/demands/{fruit}")
+def api_demands_del(fruit: str):
+    demands = be.load_demands()
+    demands.pop(fruit.lower(), None)
+    be.save_demands(demands)
+    return {"ok": True}
+
+# ---------- STATUS / LOGS ----------
 @app.get("/api/status")
 def api_status():
     return {
@@ -177,11 +255,10 @@ def api_status():
 def api_logs():
     out = []
     for c in be.manager.clients:
-        out.extend(be.get_client_logs(c))
+        out.extend(getattr(c, "_logs", []))
     return {"logs": out[-200:]}
 
-# ---------- AUTOVALUE ----------
-
+# ---------- AUTOVALUE / SYNC ----------
 @app.get("/api/autovalue/status")
 def api_autovalue_status():
     cfg = be.load_autovalue_config()
@@ -190,7 +267,7 @@ def api_autovalue_status():
         "channel_id": cfg.get("channel_id"),
         "save_demand": cfg.get("save_demand", True),
         "last_sync": cfg.get("last_sync", 0),
-        "interval_seconds": be.AUTOVALUE_INTERVAL_SECONDS,
+        "interval_seconds": 86400,
         "fruit_count": len(auto),
     }
 
@@ -216,8 +293,38 @@ async def api_autovalue_sync():
         raise HTTPException(status_code=503, detail="No Discord clients connected yet")
     return {"updated": updated, "errors": errors, "ts": int(time.time())}
 
-# ---------- WEBSOCKET LOGS ----------
+@app.post("/api/sync")
+async def api_sync():
+    updated = 0
+    errors = []
+    for c in be.manager.clients:
+        if not c.is_ready():
+            continue
+        try:
+            updated += await c.sync_from_channel()
+        except Exception as e:
+            errors.append(str(e))
+    cfg = be.load_autovalue_config()
+    cfg["last_sync"] = int(time.time())
+    be.save_autovalue_config(cfg)
+    auto = be.load_auto_values()
+    return {
+        "ok": True,
+        "updated": updated,
+        "count": len(auto),
+        "errors": errors,
+        "time": cfg["last_sync"],
+    }
 
+@app.get("/api/sync/status")
+def api_sync_status():
+    cfg = be.load_autovalue_config()
+    return {
+        "time": cfg.get("last_sync", 0),
+        "count": len(be.load_auto_values()),
+    }
+
+# ---------- WEBSOCKET LOGS ----------
 @app.websocket("/ws/logs")
 async def ws_logs(websocket: WebSocket):
     await websocket.accept()
