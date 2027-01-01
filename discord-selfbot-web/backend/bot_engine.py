@@ -1,6 +1,9 @@
 import discord, os, re, json, time, random, asyncio, shutil, traceback
 from datetime import timedelta
 
+# Set True to auto-fetch numeric 3.78B / 10/10 from bloxfruitsvalues.com on sync
+ENABLE_WEB_SYNC = False
+
 TOKENS_FILE = "tokens.json"
 FULL_ACCESS_FILE = "full_access.json"
 VALUES_FILE = "fruit_values.json"
@@ -174,7 +177,6 @@ def _norm_fruit_name(name):
     return n
 
 def resolve_fruit_key(name, auto, manual=None):
-    """Exact normalized match first, then full-phrase inclusion, never arbitrary substring."""
     n = _norm_fruit_name(name)
     if not n: return name
     if n in auto: return n
@@ -184,21 +186,12 @@ def resolve_fruit_key(name, auto, manual=None):
     if manual:
         for k in manual:
             if _norm_fruit_name(k) == n: return k
-    # word-set equal (order independent)
     n_set = set(n.split())
     for k in auto:
         if set(_norm_fruit_name(k).split()) == n_set: return k
     if manual:
         for k in manual:
             if set(_norm_fruit_name(k).split()) == n_set: return k
-    # one contains the other as whole words
-    for k in auto:
-        kn = _norm_fruit_name(k)
-        if n and (n in kn.split() or kn in n.split() or n == kn): return k
-    if manual:
-        for k in manual:
-            kn = _norm_fruit_name(k)
-            if n and (n in kn.split() or kn in n.split() or n == kn): return k
     return n
 
 def parse_bfv_bulletin(full_text):
@@ -225,7 +218,6 @@ def parse_bfv_bulletin(full_text):
     return out
 
 def parse_bfv_card(full_text):
-    """Trend = trend word/arrow, Demand = numeric 8/10, Reason cleaned."""
     if not full_text: return None
     tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\s*\d+\s*of\s*\d+\s*\)', full_text, re.IGNORECASE)
     if not tm: return None
@@ -254,8 +246,7 @@ def parse_bfv_card(full_text):
 
     reason = ""
     rm = re.search(r'(?:why\s+it\s+changed|reason)\s*[:\-]?\s*(.+)', full_text, re.IGNORECASE)
-    if rm:
-        reason = _strip_md(rm.group(1).strip().splitlines()[0])
+    if rm: reason = _strip_md(rm.group(1).strip().splitlines()[0])
     return {"fruit": fruit, "trend_label": trend_label, "demand": demand, "reason": reason}
 
 def parse_duration(text, strict=False):
@@ -849,7 +840,9 @@ class SelfBotClient(discord.Client):
                 cfg = load_autovalue_config()
                 last = cfg.get("last_sync", 0); now = time.time()
                 if now - last >= 86400:
-                    try: await self.sync_from_channel()
+                    try:
+                        await self.sync_from_channel()
+                        if ENABLE_WEB_SYNC: await self.sync_from_website()
                     except Exception as e: self.log(f"⚠️ AutoValue loop error: {e}")
                 await asyncio.sleep(300)
         except asyncio.CancelledError: return
@@ -1027,6 +1020,78 @@ class SelfBotClient(discord.Client):
 
     async def sync_from_channel(self, channel_id=None, history_limit=500):
         return await self.sync_from_channel_raw(channel_id, history_limit)
+
+    async def sync_from_website(self):
+        """Optional: populate numeric prices + 10/10 demand from bloxfruitsvalues.com."""
+        if not ENABLE_WEB_SYNC: return 0
+        import aiohttp
+        now = int(time.time())
+        auto = load_auto_values(); manual = load_manual_values()
+        updated = 0
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36",
+                   "Accept": "application/json, text/html;q=0.9,*/*;q=0.8"}
+        candidate_urls = [
+            "https://bloxfruitsvalues.com/api/items",
+            "https://bloxfruitsvalues.com/api/values",
+            "https://bloxfruitsvalues.com/api/fruits",
+            "https://bloxfruitsvalues.com/value-list",
+        ]
+        def apply_item(name, value, demand_str="", trend=""):
+            nonlocal updated
+            if not isinstance(name, str) or not name.strip(): return
+            val_num = parse_value_number(value) if isinstance(value, str) else (float(value) if isinstance(value, (int, float)) else None)
+            if val_num is None or val_num <= 0: return
+            f = resolve_fruit_key(name, auto, manual)
+            prev = auto.get(f, {})
+            pv = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
+            auto[f] = {
+                "value": val_num, "icon": prev.get("icon", ""),
+                "demand": str(demand_str) if demand_str else prev.get("demand", ""),
+                "trend": int(val_num - pv) if pv and pv != val_num else int(prev.get("trend", 0)),
+                "trend_label": str(trend) if trend else prev.get("trend_label", ""),
+                "reason": prev.get("reason", ""), "updated": now,
+            }
+            updated += 1
+        def walk_json(obj, depth=0):
+            if depth > 12 or obj is None: return
+            if isinstance(obj, dict):
+                name = obj.get("name") or obj.get("title") or obj.get("fruit") or obj.get("item")
+                value = obj.get("value") or obj.get("price") or obj.get("worth")
+                if isinstance(name, str) and value is not None:
+                    dem = obj.get("demand"); dem_str = ""
+                    if isinstance(dem, (int, float)): dem_str = f"{int(dem)}/10"
+                    elif isinstance(dem, str): dem_str = dem
+                    trend = obj.get("trend") or ""
+                    apply_item(name, value, dem_str, trend)
+                for v in obj.values():
+                    if isinstance(v, (dict, list)): walk_json(v, depth + 1)
+            elif isinstance(obj, list):
+                for i in obj: walk_json(i, depth + 1)
+        async with aiohttp.ClientSession() as s:
+            for url in candidate_urls:
+                try:
+                    async with s.get(url, headers=headers, timeout=20) as r:
+                        if r.status != 200: continue
+                        ctype = (r.headers.get("content-type") or "").lower()
+                        if "json" in ctype or not url.endswith("/value-list"):
+                            try:
+                                data = await r.json(content_type=None)
+                                walk_json(data)
+                                if updated: break
+                            except Exception: pass
+                        if url.endswith("/value-list"):
+                            html = await r.text()
+                            jm = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.DOTALL)
+                            if jm:
+                                try: walk_json(json.loads(jm.group(1)))
+                                except Exception: pass
+                            if updated: break
+                except Exception: continue
+        if updated:
+            save_auto_values(auto); merge_values()
+            cfg = load_autovalue_config(); cfg["last_sync"] = now; save_autovalue_config(cfg)
+        self.log(f"✅ Website synced {updated} fruits")
+        return updated
 
     async def _cmd_autovalue(self, message, parts, cmd_content):
         sub = parts[1].lower() if len(parts) > 1 else ""
