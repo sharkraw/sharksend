@@ -10,20 +10,14 @@ import traceback
 from datetime import timedelta
 
 # ===================== CONFIG =====================
-DATA_DIR = os.path.dirname(os.path.abspath(__file__))
-os.makedirs(DATA_DIR, exist_ok=True)
-
-TOKENS_FILE = os.path.join(DATA_DIR, "tokens.json")
-FULL_ACCESS_FILE = os.path.join(DATA_DIR, "full_access.json")
-VALUES_FILE = os.path.join(DATA_DIR, "fruit_values.json")
-DEMANDS_FILE = os.path.join(DATA_DIR, "fruit_demands.json")
-MANUAL_VALUES_FILE = os.path.join(DATA_DIR, "manual_values.json")
-AUTO_VALUES_FILE = os.path.join(DATA_DIR, "auto_values.json")
-EMOJIS_CONFIG_FILE = os.path.join(DATA_DIR, "emojis_config.json")
-AUTOVALUE_CONFIG_FILE = os.path.join(DATA_DIR, "autovalue_config.json")
-
-AUTOVALUE_INTERVAL_SECONDS = 3600
-DEFAULT_AUTOVALUE_CHANNEL = 1054968695304228955
+TOKENS_FILE = "tokens.json"
+FULL_ACCESS_FILE = "full_access.json"
+VALUES_FILE = "fruit_values.json"
+DEMANDS_FILE = "fruit_demands.json"
+MANUAL_VALUES_FILE = "manual_values.json"
+AUTO_VALUES_FILE = "auto_values.json"
+EMOJIS_CONFIG_FILE = "emojis_config.json"
+AUTOVALUE_CONFIG_FILE = "autovalue_config.json"
 
 RE_DURATION = re.compile(r'(\d+)([smh])', re.IGNORECASE)
 RE_DURATION_STRICT = re.compile(r'^(?:\d+[smh])+$', re.IGNORECASE)
@@ -196,15 +190,13 @@ def save_auto_values(data):
         pass
 
 def load_autovalue_config():
-    default = {"channel_id": DEFAULT_AUTOVALUE_CHANNEL, "save_demand": True, "last_sync": 0}
+    default = {"channel_id": None, "save_demand": True, "last_sync": 0}
     try:
         with open(AUTOVALUE_CONFIG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
             for k, v in default.items():
                 if k not in data:
                     data[k] = v
-            if not data.get("channel_id"):
-                data["channel_id"] = DEFAULT_AUTOVALUE_CHANNEL
             return data
     except Exception:
         return default
@@ -835,9 +827,9 @@ class SelfBotClient(discord.Client):
 
     async def on_ready(self):
         self.start_time = time.time()
-        self.last_sent_file = os.path.join(DATA_DIR, f"last_sent_{self.user.id}.txt")
-        self.config_file = os.path.join(DATA_DIR, f"config_{self.user.id}.json")
-        self.senders_file = os.path.join(DATA_DIR, f"senders_{self.user.id}.json")
+        self.last_sent_file = f"last_sent_{self.user.id}.txt"
+        self.config_file = f"config_{self.user.id}.json"
+        self.senders_file = f"senders_{self.user.id}.json"
         self.load_config()
         if not self.main_token:
             self.main_token = self.token
@@ -1019,12 +1011,12 @@ class SelfBotClient(discord.Client):
                 cfg = load_autovalue_config()
                 last = cfg.get("last_sync", 0)
                 now = time.time()
-                if now - last >= AUTOVALUE_INTERVAL_SECONDS:
+                if now - last >= 86400:
                     try:
                         await self.sync_from_channel()
                     except Exception as e:
                         self.log(f"⚠️ AutoValue loop error: {e}")
-                await asyncio.sleep(60)
+                await asyncio.sleep(300)
         except asyncio.CancelledError:
             return
 
@@ -1210,28 +1202,6 @@ class SelfBotClient(discord.Client):
         sub = parts[1].lower() if len(parts) > 1 else ""
         cfg = load_autovalue_config()
 
-        if sub and sub not in ("status", "channel", "demand"):
-            raw = parts[1]
-            cid = None
-            if raw.startswith("<#") and raw.endswith(">"):
-                cid = int(raw[2:-1])
-            elif raw.isdigit() and len(raw) >= 17:
-                cid = int(raw)
-            if cid:
-                cfg["channel_id"] = cid
-                save_autovalue_config(cfg)
-                ch = self.get_channel(cid)
-                await message.channel.send(ok_text(
-                    self.lang,
-                    f"AutoValue enabled on {ch.mention if ch else cid}",
-                    f"AutoValue enabled on {ch.mention if ch else cid}"))
-                n = await self.sync_from_channel()
-                await message.channel.send(ok_text(
-                    self.lang,
-                    f"AutoValue: updated {n} fruits",
-                    f"AutoValue: updated {n} fruits"))
-                return
-
         if sub == "status":
             ch_id = cfg.get("channel_id")
             ch = self.get_channel(ch_id) if ch_id else None
@@ -1242,7 +1212,7 @@ class SelfBotClient(discord.Client):
                 f"• Channel: {ch.mention if ch else f'`{ch_id}`'}\n"
                 f"• Save demand: `{cfg.get('save_demand', True)}`\n"
                 f"• Last sync: `{last_str} IST`\n"
-                f"• Interval: every {AUTOVALUE_INTERVAL_SECONDS // 3600}h"))
+                f"• Interval: every 24h"))
             return
 
         if sub == "channel":
@@ -2794,3 +2764,6 @@ COMMAND_MAP = {
     "exec-lang": "_cmd_exec_lang",
     "autovalue": "_cmd_autovalue",
 }
+
+def get_client_logs(c):
+    return getattr(c, "_logs", [])[-100:]
