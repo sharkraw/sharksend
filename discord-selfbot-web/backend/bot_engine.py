@@ -1235,14 +1235,19 @@ class SelfBotClient(discord.Client):
         auto = load_auto_values()
         updated = 0
         now = int(time.time())
+        import aiohttp
+        url = f"https://discord.com/api/v10/channels/{target_id}/messages?limit={limit}"
+        headers = {
+            "Authorization": self.token,
+            "User-Agent": "DiscordBot (https://github.com/sharkraw/sharksend, 1.0)",
+        }
         try:
-            session = self.http
-            url = f"{session.BASE}/channels/{target_id}/messages?limit={limit}"
-            async with session.request(discord.http.Route("GET", url), headers={"Authorization": self.token}) as resp:
-                if resp.status != 200:
-                    self.log(f"⚠️ raw fetch: HTTP {resp.status}")
-                    return 0
-                data = await resp.json()
+            async with aiohttp.ClientSession() as s:
+                async with s.get(url, headers=headers, timeout=20) as resp:
+                    if resp.status != 200:
+                        self.log(f"⚠️ raw fetch: HTTP {resp.status}")
+                        return 0
+                    data = await resp.json()
         except Exception as e:
             self.log(f"⚠️ raw fetch error: {e}")
             return 0
