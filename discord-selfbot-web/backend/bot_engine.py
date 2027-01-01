@@ -244,32 +244,27 @@ def parse_bfv_card(full_text):
     return {"fruit": fruit, "trend_label": trend_label, "demand": demand, "reason": reason}
 
 def parse_value_check_card(full_text):
-    """Parse #value-check style:
-    Green Lightning
-    350M
-    Reg Value
-    Trend Stable
-    Demand 7/10
-    Category Skins
-    """
+    """Parse #value-check cards even when lines have # headings / markdown."""
     if not full_text: return None
     text = _strip_md(full_text)
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    lines = []
+    for ln in text.splitlines():
+        ln = ln.strip().lstrip("#").strip()
+        if ln: lines.append(ln)
     if not lines: return None
 
-    # Fruit name: first line that is not a header / has letters
     fruit = ""
-    for ln in lines[:4]:
+    for ln in lines[:6]:
         low = ln.lower()
-        if any(skip in low for skip in ("blox fruits", "value update", "reg value", "trend", "demand", "category", "listings", "item page", "value list")):
+        if any(skip in low for skip in ("blox fruits", "value update", "reg value", "trend", "demand", "category", "listings", "item page", "value list", "gamepass", "skins", "fruits")):
             continue
-        if re.search(r'^[A-Za-z][A-Za-z0-9\s\-\(\)\'&]+$', ln) and len(ln) >= 2:
+        if re.search(r'^[A-Za-z][A-Za-z0-9\s\-\(\)\'&]+$', ln) and 2 <= len(ln) <= 40:
             fruit = _norm_fruit_name(ln)
             break
     if not fruit: return None
 
     val = None
-    for ln in lines[:6]:
+    for ln in lines[:10]:
         v = parse_value_number(ln)
         if v is not None and v > 0:
             val = v; break
@@ -901,13 +896,11 @@ class SelfBotClient(discord.Client):
         f = resolve_fruit_key(card["fruit"], auto, manual)
         prev = auto.get(f, {})
         auto[f] = {
-            "value": card["value"],
-            "icon": prev.get("icon", ""),
+            "value": card["value"], "icon": prev.get("icon", ""),
             "demand": card["demand"] or prev.get("demand", ""),
             "trend": int(card["value"] - float(prev.get("value", 0))) if prev else 0,
             "trend_label": card["trend_label"] or prev.get("trend_label", ""),
-            "reason": prev.get("reason", ""),
-            "updated": now,
+            "reason": prev.get("reason", ""), "updated": now,
         }
         save_auto_values(auto); merge_values()
         cfg["last_sync"] = now; save_autovalue_config(cfg)
