@@ -50,7 +50,7 @@ def _manual_map():
 def _auto_map():
     auto = be.load_auto_values()
     return {f: {"icon": i.get("icon", ""), "value": i.get("value", 0),
-                "trend": i.get("trend", 0), "trend_label": i.get("trend_label", ""),
+                "trend": i.get("trend_label", ""), "trend_label": i.get("trend_label", ""),
                 "demand": i.get("demand", ""), "updated": i.get("updated", 0)}
             for f, i in auto.items() if isinstance(i, dict)}
 
@@ -85,8 +85,7 @@ def api_demands():
 @app.post("/api/demands")
 async def api_demands_add(request: Request):
     data = await request.json()
-    fruit = (data.get("fruit") or "").strip().lower()
-    text = (data.get("text") or "").strip()
+    fruit = (data.get("fruit") or "").strip().lower(); text = (data.get("text") or "").strip()
     if not fruit: raise HTTPException(400, "fruit required")
     demands = be.load_demands(); demands[fruit] = text
     be.save_demands(demands); be.merge_values()
@@ -94,8 +93,7 @@ async def api_demands_add(request: Request):
 
 @app.delete("/api/demands/{fruit}")
 def api_demands_del(fruit: str):
-    demands = be.load_demands(); demands.pop(fruit.lower(), None)
-    be.save_demands(demands)
+    demands = be.load_demands(); demands.pop(fruit.lower(), None); be.save_demands(demands)
     return {"ok": True}
 
 @app.get("/api/clients")
@@ -203,7 +201,5 @@ async def ws_logs(websocket: WebSocket):
             if payload:
                 await websocket.send_json(payload)
             await asyncio.sleep(1)
-    except WebSocketDisconnect:
-        pass
-    except Exception:
-        pass
+    except WebSocketDisconnect: pass
+    except Exception: pass
