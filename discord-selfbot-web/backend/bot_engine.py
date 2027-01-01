@@ -1,8 +1,7 @@
 import discord, os, re, json, time, random, asyncio, shutil, traceback
 from datetime import timedelta
 
-# Set True to auto-fetch numeric 3.78B / 10/10 from bloxfruitsvalues.com on sync
-ENABLE_WEB_SYNC = False
+ENABLE_WEB_SYNC = True
 
 TOKENS_FILE = "tokens.json"
 FULL_ACCESS_FILE = "full_access.json"
@@ -106,7 +105,7 @@ def load_auto_values(): return load_json(AUTO_VALUES_FILE, {})
 def save_auto_values(d): save_json(AUTO_VALUES_FILE, d)
 
 def load_autovalue_config():
-    default = {"channel_id": None, "save_demand": True, "last_sync": 0}
+    default = {"channel_id": None, "value_check_channel_id": None, "save_demand": True, "last_sync": 0}
     data = load_json(AUTOVALUE_CONFIG_FILE, {})
     if not isinstance(data, dict): return default
     for k, v in default.items():
@@ -211,10 +210,8 @@ def parse_bfv_bulletin(full_text):
         em = re.search(r'(<a?:\w+:\d+>|[\U0001F000-\U0001FAFF\u2600-\u27BF])', line)
         dm = re.search(r'(\d{1,2})\s*/\s*10', line)
         tr = re.search(r'\b(Stable|Rising|Lowering|Unstable|Fluctuating|Overpaid)\b', line, re.IGNORECASE)
-        out.append({"fruit": fruit, "value": val,
-                    "icon": em.group(1) if em else "",
-                    "demand": dm.group(0) if dm else "",
-                    "trend": tr.group(1).capitalize() if tr else ""})
+        out.append({"fruit": fruit, "value": val, "icon": em.group(1) if em else "",
+                    "demand": dm.group(0) if dm else "", "trend": tr.group(1).capitalize() if tr else ""})
     return out
 
 def parse_bfv_card(full_text):
@@ -223,7 +220,6 @@ def parse_bfv_card(full_text):
     if not tm: return None
     fruit = _norm_fruit_name(tm.group(1))
     if not fruit or len(fruit) < 2: return None
-
     trend_label = ""
     tm_t = re.search(
         r'(Unstable|Stable|Rising|Lowering|Fluctuating|Overpaid|Underpaid|High|Low)\s*'
@@ -236,18 +232,64 @@ def parse_bfv_card(full_text):
     else:
         tm_single = re.search(r'\b(Stable|Rising|Lowering|Unstable|Fluctuating|Overpaid)\b', full_text, re.IGNORECASE)
         if tm_single: trend_label = tm_single.group(1).capitalize()
-
     demand = ""
     dm = re.search(r'\b(\d{1,2})\s*/\s*10\b', full_text)
     if dm: demand = f"{dm.group(1)}/10"
     else:
         dm2 = re.search(r'demand\s*[:\-]?\s*(\d{1,2})\b', full_text, re.IGNORECASE)
         if dm2: demand = f"{dm2.group(1)}/10"
-
     reason = ""
     rm = re.search(r'(?:why\s+it\s+changed|reason)\s*[:\-]?\s*(.+)', full_text, re.IGNORECASE)
     if rm: reason = _strip_md(rm.group(1).strip().splitlines()[0])
     return {"fruit": fruit, "trend_label": trend_label, "demand": demand, "reason": reason}
+
+def parse_value_check_card(full_text):
+    """Parse #value-check style:
+    Green Lightning
+    350M
+    Reg Value
+    Trend Stable
+    Demand 7/10
+    Category Skins
+    """
+    if not full_text: return None
+    text = _strip_md(full_text)
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines: return None
+
+    # Fruit name: first line that is not a header / has letters
+    fruit = ""
+    for ln in lines[:4]:
+        low = ln.lower()
+        if any(skip in low for skip in ("blox fruits", "value update", "reg value", "trend", "demand", "category", "listings", "item page", "value list")):
+            continue
+        if re.search(r'^[A-Za-z][A-Za-z0-9\s\-\(\)\'&]+$', ln) and len(ln) >= 2:
+            fruit = _norm_fruit_name(ln)
+            break
+    if not fruit: return None
+
+    val = None
+    for ln in lines[:6]:
+        v = parse_value_number(ln)
+        if v is not None and v > 0:
+            val = v; break
+    if val is None: return None
+
+    trend = ""
+    tm = re.search(r'\bTrend\s*[:\-]?\s*(Stable|Rising|Lowering|Unstable|Fluctuating|Overpaid|Underpaid)\b', text, re.IGNORECASE)
+    if tm: trend = tm.group(1).capitalize()
+    else:
+        ts = re.search(r'\b(Stable|Rising|Lowering|Unstable|Fluctuating|Overpaid)\b', text, re.IGNORECASE)
+        if ts: trend = ts.group(1).capitalize()
+
+    demand = ""
+    dm = re.search(r'\bDemand\s*[:\-]?\s*(\d{1,2})\s*/\s*10\b', text, re.IGNORECASE)
+    if dm: demand = f"{dm.group(1)}/10"
+    else:
+        dm2 = re.search(r'\b(\d{1,2})\s*/\s*10\b', text)
+        if dm2: demand = f"{dm2.group(1)}/10"
+
+    return {"fruit": fruit, "value": val, "trend_label": trend, "demand": demand}
 
 def parse_duration(text, strict=False):
     if strict and not RE_DURATION_STRICT.match(text.strip()): return 0
@@ -682,7 +724,6 @@ class SelfBotClient(discord.Client):
             d = msg.get("d") or {}; channel_id = d.get("channel_id")
             if not channel_id: return
             cfg = load_autovalue_config()
-            if str(cfg.get("channel_id")) != str(channel_id): return
             comps = d.get("components") or []
             if not comps: return
             texts = []
@@ -703,8 +744,11 @@ class SelfBotClient(discord.Client):
                     for i in o: _w(i, depth + 1)
             _w(comps); full_text = "\n".join(texts)
             if not full_text.strip(): return
-            self.log(f"[AV SOCKET] ch={channel_id} text={full_text[:400]!r}")
-            await self._process_autovalue_text(full_text)
+            if str(cfg.get("value_check_channel_id")) == str(channel_id):
+                await self._process_value_check_text(full_text)
+            elif str(cfg.get("channel_id")) == str(channel_id):
+                self.log(f"[AV SOCKET] ch={channel_id} text={full_text[:400]!r}")
+                await self._process_autovalue_text(full_text)
         except Exception as e: self.log(f"[AV SOCKET] error: {e}")
 
     async def on_message(self, message):
@@ -842,10 +886,33 @@ class SelfBotClient(discord.Client):
                 if now - last >= 86400:
                     try:
                         await self.sync_from_channel()
+                        await self.sync_from_value_check()
                         if ENABLE_WEB_SYNC: await self.sync_from_website()
                     except Exception as e: self.log(f"⚠️ AutoValue loop error: {e}")
                 await asyncio.sleep(300)
         except asyncio.CancelledError: return
+
+    async def _process_value_check_text(self, text):
+        auto = load_auto_values(); manual = load_manual_values()
+        now = int(time.time()); cfg = load_autovalue_config()
+        card = parse_value_check_card(text)
+        if not card:
+            return False
+        f = resolve_fruit_key(card["fruit"], auto, manual)
+        prev = auto.get(f, {})
+        auto[f] = {
+            "value": card["value"],
+            "icon": prev.get("icon", ""),
+            "demand": card["demand"] or prev.get("demand", ""),
+            "trend": int(card["value"] - float(prev.get("value", 0))) if prev else 0,
+            "trend_label": card["trend_label"] or prev.get("trend_label", ""),
+            "reason": prev.get("reason", ""),
+            "updated": now,
+        }
+        save_auto_values(auto); merge_values()
+        cfg["last_sync"] = now; save_autovalue_config(cfg)
+        self.log(f"⚡ value-check: {f} = {compact_value(card['value'])} trend={card['trend_label']!r} demand={card['demand']!r}")
+        return True
 
     async def _process_autovalue_text(self, text):
         auto = load_auto_values(); manual = load_manual_values()
@@ -924,20 +991,21 @@ class SelfBotClient(discord.Client):
         return "\n".join(p for p in parts if p)
 
     async def check_autovalue_live(self, message):
-        cfg = load_autovalue_config(); ch_id = cfg.get("channel_id")
+        cfg = load_autovalue_config()
+        ch_id = cfg.get("value_check_channel_id")
+        if ch_id and message.channel.id == ch_id:
+            text = message.content or ""
+            if not text.strip(): text = self._collect_message_text(message)
+            if text.strip(): await self._process_value_check_text(text)
+            return
+        ch_id = cfg.get("channel_id")
         if not ch_id or message.channel.id != ch_id: return
         text = message.content or ""
         if not text.strip(): text = self._collect_message_text(message)
         if not text.strip(): return
         await self._process_autovalue_text(text)
 
-    async def sync_from_channel_raw(self, channel_id=None, max_messages=500):
-        cfg = load_autovalue_config()
-        target_id = channel_id or cfg.get("channel_id")
-        if not target_id:
-            self.log("⚠️ AutoValue: no channel_id configured"); return 0
-        auto = load_auto_values(); manual = load_manual_values()
-        updated = 0; now = int(time.time())
+    async def _fetch_channel_messages(self, target_id, max_messages):
         import aiohttp
         headers = {"Authorization": self.token, "User-Agent": "DiscordBot (https://github.com/sharkraw/sharksend, 1.0)"}
         all_msgs = []; before = None; per_page = 100
@@ -956,8 +1024,69 @@ class SelfBotClient(discord.Client):
                         before = batch[-1]["id"]
         except Exception as e:
             self.log(f"⚠️ raw fetch error: {e}")
-            if not all_msgs: return 0
-        all_msgs = list(reversed(all_msgs))
+        return list(reversed(all_msgs))
+
+    async def sync_from_value_check(self, max_messages=300):
+        cfg = load_autovalue_config()
+        target_id = cfg.get("value_check_channel_id")
+        if not target_id:
+            return 0
+        all_msgs = await self._fetch_channel_messages(target_id, max_messages)
+        if not all_msgs: return 0
+        def _w(o, out, d=0):
+            if d > 14 or o is None: return
+            if isinstance(o, str):
+                if o.strip(): out.append(o.strip())
+                return
+            if isinstance(o, dict):
+                for k in ("content", "text", "label", "title", "description", "name", "value"):
+                    v = o.get(k)
+                    if isinstance(v, str) and v.strip(): out.append(v.strip())
+                for k, v in o.items():
+                    if k in ("content", "text", "label", "title", "description", "name", "value"): continue
+                    if isinstance(v, (dict, list)): _w(v, out, d + 1)
+                return
+            if isinstance(o, list):
+                for i in o: _w(i, out, d + 1)
+        updated = 0
+        for msg in all_msgs:
+            texts = []
+            for emb in (msg.get("embeds") or []):
+                texts.append(emb.get("title", "")); texts.append(emb.get("description", ""))
+                for f in (emb.get("fields") or []):
+                    texts.append(f.get("name", "")); texts.append(f.get("value", ""))
+            _w(msg.get("components") or [], texts)
+            if msg.get("content"): texts.append(msg["content"])
+            full_text = "\n".join(t for t in texts if t)
+            if not full_text.strip(): continue
+            card = parse_value_check_card(full_text)
+            if card:
+                auto = load_auto_values(); manual = load_manual_values()
+                f = resolve_fruit_key(card["fruit"], auto, manual)
+                prev = auto.get(f, {})
+                auto[f] = {
+                    "value": card["value"], "icon": prev.get("icon", ""),
+                    "demand": card["demand"] or prev.get("demand", ""),
+                    "trend": int(card["value"] - float(prev.get("value", 0))) if prev else 0,
+                    "trend_label": card["trend_label"] or prev.get("trend_label", ""),
+                    "reason": prev.get("reason", ""), "updated": int(time.time()),
+                }
+                save_auto_values(auto); updated += 1
+        if updated:
+            merge_values()
+            cfg = load_autovalue_config(); cfg["last_sync"] = int(time.time()); save_autovalue_config(cfg)
+        self.log(f"✅ value-check synced {updated} fruits from {len(all_msgs)} msgs")
+        return updated
+
+    async def sync_from_channel_raw(self, channel_id=None, max_messages=500):
+        cfg = load_autovalue_config()
+        target_id = channel_id or cfg.get("channel_id")
+        if not target_id:
+            self.log("⚠️ AutoValue: no channel_id configured"); return 0
+        all_msgs = await self._fetch_channel_messages(target_id, max_messages)
+        if not all_msgs: return 0
+        auto = load_auto_values(); manual = load_manual_values()
+        updated = 0; now = int(time.time())
         def _w(o, out, d=0):
             if d > 14 or o is None: return
             if isinstance(o, str):
@@ -1022,7 +1151,6 @@ class SelfBotClient(discord.Client):
         return await self.sync_from_channel_raw(channel_id, history_limit)
 
     async def sync_from_website(self):
-        """Optional: populate numeric prices + 10/10 demand from bloxfruitsvalues.com."""
         if not ENABLE_WEB_SYNC: return 0
         import aiohttp
         now = int(time.time())
@@ -1099,11 +1227,14 @@ class SelfBotClient(discord.Client):
         if sub == "status":
             ch_id = cfg.get("channel_id")
             ch = self.get_channel(ch_id) if ch_id else None
+            vc_id = cfg.get("value_check_channel_id")
+            vc = self.get_channel(vc_id) if vc_id else None
             last = cfg.get("last_sync", 0)
             last_str = time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(last + 19800)) if last else "Never"
             await message.channel.send(_truncate(
                 f"**AutoValue Status**\n"
-                f"• Channel: {ch.mention if ch else f'`{ch_id}`'}\n"
+                f"• Updates: {ch.mention if ch else f'`{ch_id}`'}\n"
+                f"• Value-check: {vc.mention if vc else f'`{vc_id}`'}\n"
                 f"• Save demand: `{cfg.get('save_demand', True)}`\n"
                 f"• Last sync: `{last_str} IST`\n"
                 f"• Interval: every 24h")); return
@@ -1118,7 +1249,19 @@ class SelfBotClient(discord.Client):
             cfg["channel_id"] = cid; save_autovalue_config(cfg)
             ch = self.get_channel(cid)
             await message.channel.send(ok_text(self.lang,
-                f"Channel set to {ch.mention if ch else cid}", f"Channel set to {ch.mention if ch else cid}")); return
+                f"Updates channel set to {ch.mention if ch else cid}", f"Updates channel set to {ch.mention if ch else cid}")); return
+        if sub == "checkchannel":
+            if len(parts) < 3:
+                await message.channel.send(err_text(self.lang, f"`{self.prefix}autovalue checkchannel <#channel or ID>`", f"`{self.prefix}autovalue checkchannel <#channel or ID>`")); return
+            raw = parts[2]; cid = None
+            if raw.startswith("<#") and raw.endswith(">"): cid = int(raw[2:-1])
+            elif raw.isdigit(): cid = int(raw)
+            if not cid:
+                await message.channel.send(err_text(self.lang, "Invalid channel", "Invalid channel")); return
+            cfg["value_check_channel_id"] = cid; save_autovalue_config(cfg)
+            ch = self.get_channel(cid)
+            await message.channel.send(ok_text(self.lang,
+                f"Value-check channel set to {ch.mention if ch else cid}", f"Value-check channel set to {ch.mention if ch else cid}")); return
         if sub == "demand":
             if len(parts) < 3:
                 await message.channel.send(info_text(self.lang, f"Save demand: `{cfg.get('save_demand', True)}`", f"Save demand: `{cfg.get('save_demand', True)}`")); return
@@ -1128,11 +1271,12 @@ class SelfBotClient(discord.Client):
             cfg["save_demand"] = (state == "on"); save_autovalue_config(cfg)
             await message.channel.send(ok_text(self.lang, f"Save demand: {cfg['save_demand']}", f"Save demand: {cfg['save_demand']}")); return
         await message.channel.send(info_text(self.lang, "🔄 Syncing from channel...", "🔄 Syncing from channel..."))
-        n = await self.sync_from_channel()
-        ch_id = cfg.get("channel_id"); ch = self.get_channel(ch_id) if ch_id else None
+        n1 = await self.sync_from_channel()
+        n2 = await self.sync_from_value_check()
+        n3 = await self.sync_from_website() if ENABLE_WEB_SYNC else 0
         await message.channel.send(ok_text(self.lang,
-            f"AutoValue: updated {n} fruits from {ch.mention if ch else 'channel'}",
-            f"AutoValue: updated {n} fruits from {ch.mention if ch else 'channel'}"))
+            f"AutoValue: updated {n1} cards, {n2} value-check, {n3} website",
+            f"AutoValue: updated {n1} cards, {n2} value-check, {n3} website"))
 
     # ===================== COMMANDS =====================
     async def _cmd_help(self, message, parts, _):
