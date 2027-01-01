@@ -30,7 +30,7 @@ RE_DICE = re.compile(r'^(\d*)d(\d+)$', re.IGNORECASE)
 RE_CUSTOM_EMOJI = re.compile(r'^<a?:(\w+):(\d+)>$')
 
 RE_AV_LINE = re.compile(
-    r'^\s*(?:[⬆️⬇️•\-*]\s*)?(?:\*\*)?([A-Za-z0-9\s\-\(\)&]+?)(?:\*\*)?\s*[:—-]\s*\*?\*?([\d.,]+\s*[KMB]?)\*?\*?(?:\s*\*?[+-][\d.,]+\s*[KMB]?\*?)?\s*$',
+    r'^\s*(?:[⬆️⬇️•\-*]\s*)?(?:\*\*)?([A-Za-z0-9\s\-\(\)&]+?)(?:\*\*)?\s*[:—-]\s*\*?\*?([\d.,]+\s*[KMBT]?)\*?\*?(?:\s*\*?[+-][\d.,]+\s*[KMBT]?\*?)?\s*$',
     re.IGNORECASE
 )
 
@@ -122,8 +122,7 @@ def save_values(v):
 
 def load_demands():
     try:
-        with open(DEMANDS_FILE, "r") as f:
-            d = json.load(f)
+        with open(DEMANDS_FILE, "r") as f: d = json.load(f)
         return {k: str(x) for k, x in d.items()} if isinstance(d, dict) else {}
     except Exception: return {}
 
@@ -219,9 +218,13 @@ def _strip_md(s):
 def _norm_fruit_name(name):
     n = _strip_md(name).lower()
     n = re.sub(r'\s*\(\d+\s*of\s*\d+\)\s*$', '', n)
-    n = re.sub(r'^permanent\s+', '', n)
     n = re.sub(r'^[^\w]+', '', n)
-    n = re.sub(r'[^\w\s\-]', '', n)
+    n = re.sub(r'[^\w\s\-\(\)]', ' ', n)
+    n = re.sub(r'\s+', ' ', n).strip()
+    n = re.sub(r'\(permanent\)', ' permanent', n)
+    n = re.sub(r'\(physical\)', ' physical', n)
+    n = re.sub(r'\(regular\)', ' regular', n)
+    n = re.sub(r'^permanent\s+', 'permanent ', n)
     return re.sub(r'\s+', ' ', n).strip()
 
 def resolve_fruit_key(name, auto, manual=None):
@@ -270,16 +273,33 @@ def parse_bfv_bulletin(full_text):
 def parse_bfv_card(full_text):
     if not full_text: return None
     tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\s*\d+\s*of\s*\d+\s*\)', full_text, re.IGNORECASE)
+    if not tm:
+        lines = [ln.strip() for ln in full_text.splitlines() if ln.strip()]
+        for ln in lines:
+            low = ln.lower()
+            if any(s in low for s in ("blox fruits", "value update", "reg trend", "why it changed", "vote on this")):
+                continue
+            if 2 <= len(ln) <= 60 and not re.search(r'^\d', ln):
+                tm = re.match(r'^([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)(?:\s*[-–—]\s*\d.*)?$', ln)
+                if tm: break
     if not tm: return None
     fruit = _norm_fruit_name(tm.group(1))
     if not fruit or len(fruit) < 2: return None
+
     trend_label, demand = "", ""
     tm_t = re.search(
-        r'(Unstable|Stable|Rising|Lowering|Fluctuating)\s*(?:→|->|=>)\s*(Unstable|Stable|Rising|Lowering|Fluctuating)',
+        r'(Unstable|Stable|Rising|Lowering|Fluctuating|Overpaid|Underpaid|High|Low)\s*'
+        r'(?:→|->|=>|to)\s*'
+        r'(Unstable|Stable|Rising|Lowering|Fluctuating|Overpaid|Underpaid|High|Low)',
         full_text, re.IGNORECASE)
     if tm_t:
-        trend_label = f"{tm_t.group(1).capitalize()} → {tm_t.group(2).capitalize()}"
-        demand = tm_t.group(2).capitalize()
+        old_t = tm_t.group(1).capitalize(); new_t = tm_t.group(2).capitalize()
+        trend_label = f"{old_t} → {new_t}"; demand = new_t
+    else:
+        tm_single = re.search(r'\b(Stable|Rising|Lowering|Unstable|Fluctuating|Overpaid)\b', full_text, re.IGNORECASE)
+        if tm_single:
+            demand = tm_single.group(1).capitalize(); trend_label = demand
+
     reason = ""
     rm = re.search(r'(?:why\s+it\s+changed|reason)\s*[:\-]\s*(.+)', full_text, re.IGNORECASE)
     if rm: reason = rm.group(1).strip().splitlines()[0]
@@ -334,8 +354,7 @@ def list_text(title, lines):
     return _truncate(f"**{title}**\n{body}")
 
 async def paginate_text(channel, entries, title, per_page=5, lang="en", author=None):
-    if not entries:
-        await channel.send(info_text(lang, "لا توجد نتائج.", "No results.")); return
+    if not entries: await channel.send(info_text(lang, "لا توجد نتائج.", "No results.")); return
     pages = []
     total_pages = ((len(entries) - 1) // per_page) + 1
     for i in range(0, len(entries), per_page):
@@ -902,9 +921,7 @@ class SelfBotClient(discord.Client):
                 cfg = load_autovalue_config()
                 last = cfg.get("last_sync", 0); now = time.time()
                 if now - last >= 86400:
-                    try:
-                        await self.sync_from_channel()
-                        await self.sync_from_website()
+                    try: await self.sync_from_channel()
                     except Exception as e: self.log(f"⚠️ AutoValue loop error: {e}")
                 await asyncio.sleep(300)
         except asyncio.CancelledError: return
@@ -1083,117 +1100,6 @@ class SelfBotClient(discord.Client):
     async def sync_from_channel(self, channel_id=None, history_limit=500):
         return await self.sync_from_channel_raw(channel_id, history_limit)
 
-    async def sync_from_website(self):
-        """Pull real numeric prices from bloxfruitsvalues.com (API / Next.js data / HTML)."""
-        import aiohttp
-        now = int(time.time())
-        auto = load_auto_values()
-        manual = load_manual_values()
-        updated = 0
-
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
-            "Accept": "application/json, text/html;q=0.9,*/*;q=0.8",
-        }
-        candidate_urls = [
-            "https://bloxfruitsvalues.com/api/items",
-            "https://bloxfruitsvalues.com/api/values",
-            "https://bloxfruitsvalues.com/api/fruits",
-            "https://bloxfruitsvalues.com/api/v1/items",
-            "https://bloxfruitsvalues.com/api/value-list",
-            "https://bloxfruitsvalues.com/value-list",
-        ]
-
-        def apply_item(name, value, demand_str="", trend=""):
-            nonlocal updated
-            if not isinstance(name, str) or not name.strip(): return
-            val_num = parse_value_number(value) if isinstance(value, str) else (float(value) if isinstance(value, (int, float)) else None)
-            if val_num is None or val_num <= 0: return
-            f = resolve_fruit_key(name, auto, manual)
-            prev = auto.get(f, {})
-            pv = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
-            auto[f] = {
-                "value": val_num,
-                "icon": prev.get("icon", ""),
-                "demand": str(demand_str) if demand_str else prev.get("demand", ""),
-                "trend": int(val_num - pv) if pv and pv != val_num else int(prev.get("trend", 0)),
-                "trend_label": str(trend) if trend else prev.get("trend_label", ""),
-                "reason": prev.get("reason", ""),
-                "updated": now,
-            }
-            updated += 1
-
-        def walk_json(obj, depth=0):
-            if depth > 12 or obj is None: return
-            if isinstance(obj, dict):
-                name = obj.get("name") or obj.get("title") or obj.get("fruit") or obj.get("item")
-                value = obj.get("value") or obj.get("price") or obj.get("worth")
-                if isinstance(name, str) and value is not None:
-                    dem = obj.get("demand")
-                    dem_str = ""
-                    if isinstance(dem, (int, float)): dem_str = f"{int(dem)}/10"
-                    elif isinstance(dem, str): dem_str = dem
-                    trend = obj.get("trend") or obj.get("trend_label") or ""
-                    apply_item(name, value, dem_str, trend)
-                for v in obj.values():
-                    if isinstance(v, (dict, list)): walk_json(v, depth + 1)
-            elif isinstance(obj, list):
-                for i in obj: walk_json(i, depth + 1)
-
-        async with aiohttp.ClientSession() as s:
-            for url in candidate_urls:
-                try:
-                    async with s.get(url, headers=headers, timeout=20) as r:
-                        if r.status != 200:
-                            continue
-                        ctype = (r.headers.get("content-type") or "").lower()
-                        if "json" in ctype or url != "https://bloxfruitsvalues.com/value-list":
-                            try:
-                                data = await r.json(content_type=None)
-                                walk_json(data)
-                                if updated:
-                                    self.log(f"✅ Website JSON ({url}) synced {updated} fruits")
-                                    break
-                            except Exception:
-                                pass
-                        if url.endswith("/value-list"):
-                            html = await r.text()
-                            # 1) Next.js embedded JSON
-                            jm = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.DOTALL)
-                            if jm:
-                                try:
-                                    walk_json(json.loads(jm.group(1)))
-                                except Exception as e:
-                                    self.log(f"⚠️ NEXT_DATA error: {e}")
-                            # 2) fallback: visible text pattern "Dragon (West), Mythical 3.78B"
-                            if updated == 0:
-                                pattern = re.compile(
-                                    r'(Rising|Stable|Overpaid|Lowering|Unstable)\s*'
-                                    r'([A-Za-z0-9\s\-\(\)]+?)(?:,\s*(?:Mythical|Legendary|Rare|Uncommon|Common))?\s*'
-                                    r'([\d.,]+\s*[KMBT]?)\s*'
-                                    r'Value from',
-                                    re.IGNORECASE | re.DOTALL
-                                )
-                                for m in pattern.finditer(html):
-                                    trend = m.group(1).capitalize()
-                                    name = m.group(2).strip()
-                                    val = parse_value_number(m.group(3))
-                                    if name and val: apply_item(name, val, "", trend)
-                            if updated:
-                                self.log(f"✅ Website HTML synced {updated} fruits")
-                                break
-                except Exception as e:
-                    self.log(f"⚠️ website attempt error ({url}): {e}")
-                    continue
-
-        if updated:
-            save_auto_values(auto); merge_values()
-            cfg = load_autovalue_config()
-            cfg["last_sync"] = now; save_autovalue_config(cfg)
-        else:
-            self.log("⚠️ Website sync: 0 values — API structure may have changed")
-        return updated
-
     async def _cmd_autovalue(self, message, parts, cmd_content):
         sub = parts[1].lower() if len(parts) > 1 else ""
         cfg = load_autovalue_config()
@@ -1207,12 +1113,10 @@ class SelfBotClient(discord.Client):
                 f"• Channel: {ch.mention if ch else f'`{ch_id}`'}\n"
                 f"• Save demand: `{cfg.get('save_demand', True)}`\n"
                 f"• Last sync: `{last_str} IST`\n"
-                f"• Interval: every 24h"))
-            return
+                f"• Interval: every 24h")); return
         if sub == "channel":
             if len(parts) < 3:
-                await message.channel.send(err_text(self.lang,
-                    f"`{self.prefix}autovalue channel <#channel or ID>`", f"`{self.prefix}autovalue channel <#channel or ID>`")); return
+                await message.channel.send(err_text(self.lang, f"`{self.prefix}autovalue channel <#channel or ID>`", f"`{self.prefix}autovalue channel <#channel or ID>`")); return
             raw = parts[2]; cid = None
             if raw.startswith("<#") and raw.endswith(">"): cid = int(raw[2:-1])
             elif raw.isdigit(): cid = int(raw)
@@ -1221,26 +1125,21 @@ class SelfBotClient(discord.Client):
             cfg["channel_id"] = cid; save_autovalue_config(cfg)
             ch = self.get_channel(cid)
             await message.channel.send(ok_text(self.lang,
-                f"Channel set to {ch.mention if ch else cid}", f"Channel set to {ch.mention if ch else cid}"))
-            return
+                f"Channel set to {ch.mention if ch else cid}", f"Channel set to {ch.mention if ch else cid}")); return
         if sub == "demand":
             if len(parts) < 3:
-                await message.channel.send(info_text(self.lang,
-                    f"Save demand: `{cfg.get('save_demand', True)}`", f"Save demand: `{cfg.get('save_demand', True)}`")); return
+                await message.channel.send(info_text(self.lang, f"Save demand: `{cfg.get('save_demand', True)}`", f"Save demand: `{cfg.get('save_demand', True)}`")); return
             state = parts[2].lower()
             if state not in ("on", "off"):
                 await message.channel.send(err_text(self.lang, "on/off", "on/off")); return
             cfg["save_demand"] = (state == "on"); save_autovalue_config(cfg)
-            await message.channel.send(ok_text(self.lang,
-                f"Save demand: {cfg['save_demand']}", f"Save demand: {cfg['save_demand']}"))
-            return
+            await message.channel.send(ok_text(self.lang, f"Save demand: {cfg['save_demand']}", f"Save demand: {cfg['save_demand']}")); return
         await message.channel.send(info_text(self.lang, "🔄 Syncing from channel...", "🔄 Syncing from channel..."))
         n = await self.sync_from_channel()
-        w = await self.sync_from_website()
         ch_id = cfg.get("channel_id"); ch = self.get_channel(ch_id) if ch_id else None
         await message.channel.send(ok_text(self.lang,
-            f"AutoValue: updated {n} fruits from {ch.mention if ch else 'channel'} (+{w} website)",
-            f"AutoValue: updated {n} fruits from {ch.mention if ch else 'channel'} (+{w} website)"))
+            f"AutoValue: updated {n} fruits from {ch.mention if ch else 'channel'}",
+            f"AutoValue: updated {n} fruits from {ch.mention if ch else 'channel'}"))
 
     # ===================== COMMANDS =====================
     async def _cmd_help(self, message, parts, _):
@@ -1452,8 +1351,7 @@ class SelfBotClient(discord.Client):
             applied.append(f"• {label}: `{format_value(old)}` → `{format_value(new)}`{demand_str}")
         header = f"**Batch values** — {len(applied)}/{len(lines)}"
         body_lines = [header, ""] + applied
-        if failed:
-            body_lines += ["", f"Failed: {len(failed)}"] + [f"`{x[:80]}`" for x in failed[:5]]
+        if failed: body_lines += ["", f"Failed: {len(failed)}"] + [f"`{x[:80]}`" for x in failed[:5]]
         await message.channel.send(_truncate("\n".join(body_lines)))
 
     async def _apply_value_line(self, line, silent=False):
@@ -1473,10 +1371,8 @@ class SelfBotClient(discord.Client):
         else: new = old - delta
         self.fruit_values[fruit] = new; save_values(self.fruit_values)
         manual = load_manual_values(); existing = manual.get(fruit, {})
-        manual[fruit] = {
-            "value": new, "icon": emoji_part or existing.get("icon", ""),
-            "demand": self.fruit_demands.get(fruit, existing.get("demand", "")),
-        }
+        manual[fruit] = {"value": new, "icon": emoji_part or existing.get("icon", ""),
+                         "demand": self.fruit_demands.get(fruit, existing.get("demand", ""))}
         save_manual_values(manual); self.value_sources[fruit] = "manual"
         if emoji_part:
             EMOJIS_CONFIG.setdefault("fruit", {})[fruit] = emoji_part; save_emojis_config(EMOJIS_CONFIG)
@@ -1568,44 +1464,54 @@ class SelfBotClient(discord.Client):
         if sub == "clear":
             n = len(self.fruit_values); self.fruit_values.clear(); save_values(self.fruit_values)
             await message.channel.send(ok_text(self.lang, f"{n}", f"{n}")); return
+
+        # rebuild lookup from merged fruit_values + auto_values keys
+        auto_data = load_auto_values()
+        lookup = dict(self.fruit_values)
+        for k, v in auto_data.items():
+            if k not in lookup and isinstance(v, dict):
+                lookup[k] = float(v.get("value", 0))
+
         raw_queries = [q.strip() for q in raw.split(",") if q.strip()]
         if len(raw_queries) == 1:
             one = raw_queries[0]
             if " | " in one: raw_queries = [q.strip() for q in one.split("|") if q.strip()]
             elif " and " in one.lower(): raw_queries = [q.strip() for q in re.split(r'\s+and\s+', one, flags=re.IGNORECASE) if q.strip()]
+
         total, found, missing = 0, [], []
         for q in raw_queries:
             f = q.lower().strip(); hit = None
-            if f in self.fruit_values: hit = f
+            if f in lookup: hit = f
             else:
                 joined = f.replace(" ", "")
-                for k in self.fruit_values:
+                for k in lookup:
                     kn = k.replace(" ", "")
                     if joined == kn: hit = k; break
                 if hit is None:
-                    for k in self.fruit_values:
+                    for k in lookup:
                         kn = k.replace(" ", "")
                         if f in k or k in f or joined in kn or kn in joined: hit = k; break
                 if hit is None:
                     toks = f.split()
-                    for k in self.fruit_values:
+                    for k in lookup:
                         if all(t in k for t in toks): hit = k; break
                 if hit is None and " " in f:
                     sub_hits = []
                     for tok in f.split():
                         th = None
-                        for k in self.fruit_values:
+                        for k in lookup:
                             if tok in k or k in tok: th = k; break
                         if th: sub_hits.append(th)
                     if len(sub_hits) == len(f.split()):
                         for sh in sub_hits:
-                            total += self.fruit_values[sh]; found.append((sh, self.fruit_values[sh]))
+                            total += lookup[sh]; found.append((sh, lookup[sh]))
                         continue
-            if hit: total += self.fruit_values[hit]; found.append((hit, self.fruit_values[hit]))
+            if hit: total += lookup[hit]; found.append((hit, lookup[hit]))
             else: missing.append(q)
+
         if not found and missing:
             await message.channel.send(err_text(self.lang, f"Not found: {', '.join(missing)}", f"Not found: {', '.join(missing)}")); return
-        lines = []; auto_data = load_auto_values()
+        lines = []
         for f, v in found:
             line = f"• {self.fruit_display(f, v, show_demand=False)}"
             meta = auto_data.get(f, {})
