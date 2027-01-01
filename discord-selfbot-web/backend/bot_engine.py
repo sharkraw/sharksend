@@ -156,7 +156,7 @@ def compact_value(v):
 
 # ===================== BFV PARSERS =====================
 def _strip_md(s):
-    return (s or "").replace("**", "").replace("__", "").replace("`", "").strip()
+    return (s or "").replace("**", "").replace("__", "").replace("`", "").replace("*", "").replace("_", "").strip()
 
 def _norm_fruit_name(name):
     n = _strip_md(name).lower()
@@ -174,28 +174,31 @@ def _norm_fruit_name(name):
     return n
 
 def resolve_fruit_key(name, auto, manual=None):
+    """Exact normalized match first, then full-phrase inclusion, never arbitrary substring."""
     n = _norm_fruit_name(name)
     if not n: return name
     if n in auto: return n
     if manual and n in manual: return n
-    joined = n.replace(" ", "")
     for k in auto:
-        kn = _norm_fruit_name(k); knj = kn.replace(" ", "")
-        if kn == n or knj == joined or n in kn or kn in n or joined in knj or knj in joined:
-            return k
+        if _norm_fruit_name(k) == n: return k
     if manual:
         for k in manual:
-            kn = _norm_fruit_name(k); knj = kn.replace(" ", "")
-            if kn == n or knj == joined or n in kn or kn in n or joined in knj or knj in joined:
-                return k
-    toks = n.split()
+            if _norm_fruit_name(k) == n: return k
+    # word-set equal (order independent)
+    n_set = set(n.split())
+    for k in auto:
+        if set(_norm_fruit_name(k).split()) == n_set: return k
+    if manual:
+        for k in manual:
+            if set(_norm_fruit_name(k).split()) == n_set: return k
+    # one contains the other as whole words
     for k in auto:
         kn = _norm_fruit_name(k)
-        if toks and all(t in kn for t in toks): return k
+        if n and (n in kn.split() or kn in n.split() or n == kn): return k
     if manual:
         for k in manual:
             kn = _norm_fruit_name(k)
-            if toks and all(t in kn for t in toks): return k
+            if n and (n in kn.split() or kn in n.split() or n == kn): return k
     return n
 
 def parse_bfv_bulletin(full_text):
@@ -213,18 +216,22 @@ def parse_bfv_bulletin(full_text):
         val = parse_value_number(m.group(2))
         if not fruit or val is None: continue
         em = re.search(r'(<a?:\w+:\d+>|[\U0001F000-\U0001FAFF\u2600-\u27BF])', line)
-        out.append({"fruit": fruit, "value": val, "icon": em.group(1) if em else ""})
+        dm = re.search(r'(\d{1,2})\s*/\s*10', line)
+        tr = re.search(r'\b(Stable|Rising|Lowering|Unstable|Fluctuating|Overpaid)\b', line, re.IGNORECASE)
+        out.append({"fruit": fruit, "value": val,
+                    "icon": em.group(1) if em else "",
+                    "demand": dm.group(0) if dm else "",
+                    "trend": tr.group(1).capitalize() if tr else ""})
     return out
 
 def parse_bfv_card(full_text):
-    """Return dict with trend_label = trend word/arrow, demand = number (x/10), reason."""
+    """Trend = trend word/arrow, Demand = numeric 8/10, Reason cleaned."""
     if not full_text: return None
     tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\s*\d+\s*of\s*\d+\s*\)', full_text, re.IGNORECASE)
     if not tm: return None
     fruit = _norm_fruit_name(tm.group(1))
     if not fruit or len(fruit) < 2: return None
 
-    # TREND: arrow pair or single word (this is the Trend column)
     trend_label = ""
     tm_t = re.search(
         r'(Unstable|Stable|Rising|Lowering|Fluctuating|Overpaid|Underpaid|High|Low)\s*'
@@ -236,22 +243,19 @@ def parse_bfv_card(full_text):
         trend_label = f"{old_t} → {new_t}"
     else:
         tm_single = re.search(r'\b(Stable|Rising|Lowering|Unstable|Fluctuating|Overpaid)\b', full_text, re.IGNORECASE)
-        if tm_single:
-            trend_label = tm_single.group(1).capitalize()
+        if tm_single: trend_label = tm_single.group(1).capitalize()
 
-    # DEMAND: number like 8/10, 10/10, or "Demand 6"
     demand = ""
-    dm = re.search(r'(?:demand\s*[:\-]?\s*)?\b(\d{1,2})\s*/\s*10\b', full_text, re.IGNORECASE)
-    if dm:
-        demand = f"{dm.group(1)}/10"
+    dm = re.search(r'\b(\d{1,2})\s*/\s*10\b', full_text)
+    if dm: demand = f"{dm.group(1)}/10"
     else:
-        dm2 = re.search(r'\bdemand\s*[:\-]\s*(\d{1,2})\b', full_text, re.IGNORECASE)
-        if dm2: demand = dm2.group(1)
+        dm2 = re.search(r'demand\s*[:\-]?\s*(\d{1,2})\b', full_text, re.IGNORECASE)
+        if dm2: demand = f"{dm2.group(1)}/10"
 
     reason = ""
-    rm = re.search(r'(?:why\s+it\s+changed|reason)\s*[:\-]\s*(.+)', full_text, re.IGNORECASE)
-    if rm: reason = rm.group(1).strip().splitlines()[0]
-
+    rm = re.search(r'(?:why\s+it\s+changed|reason)\s*[:\-]?\s*(.+)', full_text, re.IGNORECASE)
+    if rm:
+        reason = _strip_md(rm.group(1).strip().splitlines()[0])
     return {"fruit": fruit, "trend_label": trend_label, "demand": demand, "reason": reason}
 
 def parse_duration(text, strict=False):
@@ -878,9 +882,9 @@ class SelfBotClient(discord.Client):
                 pv = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
                 auto[f] = {
                     "value": nv, "icon": entry["icon"] or prev.get("icon", ""),
-                    "demand": prev.get("demand", ""),
+                    "demand": entry["demand"] or prev.get("demand", ""),
                     "trend": int(nv - pv) if pv and nv else int(prev.get("trend", 0)),
-                    "trend_label": prev.get("trend_label", ""),
+                    "trend_label": entry["trend"] or prev.get("trend_label", ""),
                     "reason": prev.get("reason", ""), "updated": now,
                 }
             save_auto_values(auto); merge_values()
@@ -1009,9 +1013,9 @@ class SelfBotClient(discord.Client):
                     pv = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
                     auto[f] = {
                         "value": nv, "icon": entry["icon"] or prev.get("icon", ""),
-                        "demand": prev.get("demand", ""),
+                        "demand": entry["demand"] or prev.get("demand", ""),
                         "trend": int(nv - pv) if pv and nv else int(prev.get("trend", 0)),
-                        "trend_label": prev.get("trend_label", ""),
+                        "trend_label": entry["trend"] or prev.get("trend_label", ""),
                         "reason": prev.get("reason", ""), "updated": now,
                     }
                 updated += len(bulk)
@@ -1380,57 +1384,45 @@ class SelfBotClient(discord.Client):
         if sub == "clear":
             n = len(self.fruit_values); self.fruit_values.clear(); save_values(self.fruit_values)
             await message.channel.send(ok_text(self.lang, f"{n}", f"{n}")); return
+
         auto_data = load_auto_values()
         lookup = dict(self.fruit_values)
         for k, v in auto_data.items():
             if k not in lookup and isinstance(v, dict): lookup[k] = float(v.get("value", 0))
+
         raw_queries = [q.strip() for q in raw.split(",") if q.strip()]
         if len(raw_queries) == 1:
             one = raw_queries[0]
             if " | " in one: raw_queries = [q.strip() for q in one.split("|") if q.strip()]
             elif " and " in one.lower(): raw_queries = [q.strip() for q in re.split(r'\s+and\s+', one, flags=re.IGNORECASE) if q.strip()]
+
         total, found, missing = 0, [], []
         for q in raw_queries:
             f = q.lower().strip(); hit = None
             if f in lookup: hit = f
             else:
-                joined = f.replace(" ", "")
                 for k in lookup:
-                    kn = k.replace(" ", "")
-                    if joined == kn: hit = k; break
-                if hit is None:
-                    for k in lookup:
-                        kn = k.replace(" ", "")
-                        if f in k or k in f or joined in kn or kn in joined: hit = k; break
+                    if _norm_fruit_name(k) == _norm_fruit_name(f): hit = k; break
                 if hit is None:
                     toks = f.split()
                     for k in lookup:
-                        if all(t in k for t in toks): hit = k; break
-                if hit is None and " " in f:
-                    sub_hits = []
-                    for tok in f.split():
-                        th = None
-                        for k in lookup:
-                            if tok in k or k in tok: th = k; break
-                        if th: sub_hits.append(th)
-                    if len(sub_hits) == len(f.split()):
-                        for sh in sub_hits:
-                            total += lookup[sh]; found.append((sh, lookup[sh]))
-                        continue
+                        if all(t in _norm_fruit_name(k) for t in toks): hit = k; break
             if hit: total += lookup[hit]; found.append((hit, lookup[hit]))
             else: missing.append(q)
+
         if not found and missing:
             await message.channel.send(err_text(self.lang, f"Not found: {', '.join(missing)}", f"Not found: {', '.join(missing)}")); return
         lines = []
         for f, v in found:
-            line = f"• {self.fruit_display(f, v, show_demand=False)}"
             meta = auto_data.get(f, {})
-            if meta.get("trend_label"): line += f" · Trend: `{meta['trend_label']}`"
-            if meta.get("demand"): line += f" · Demand: `{meta['demand']}`"
-            if meta.get("reason"): line += f" · _{meta['reason']}_"
+            parts_line = [f"• {self.fruit_label(f)} — `{format_value(v)}`"]
+            if meta.get("trend_label"): parts_line.append(f"Trend: `{meta['trend_label']}`")
+            if meta.get("demand"): parts_line.append(f"Demand: `{meta['demand']}`")
+            reason = _strip_md(meta.get("reason", ""))
+            if reason: parts_line.append(f"_{reason}_")
             src = self.fruit_source_label(f)
-            if src: line += f" ({src})"
-            lines.append(line)
+            if src: parts_line.append(f"({src})")
+            lines.append(" · ".join(parts_line))
         if len(found) > 1: lines.append(f"\n**Total:** `{format_value(total)}`")
         if missing: lines.append(f"\nNot found: {', '.join(missing)}")
         await message.channel.send(list_text("Values", lines))
