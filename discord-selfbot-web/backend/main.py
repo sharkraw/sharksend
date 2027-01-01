@@ -32,13 +32,10 @@ def _clients_list():
     for i, username, uptime, lang, prefix in be.manager.list_clients_info():
         cl = be.manager.clients[i - 1] if 1 <= i <= len(be.manager.clients) else None
         out.append({
-            "index": i, "username": username, "uptime": uptime,
-            "lang": lang, "prefix": prefix,
-            "ready": cl.is_ready() if cl else False,
-            "active": cl.active if cl else False,
+            "index": i, "username": username, "uptime": uptime, "lang": lang, "prefix": prefix,
+            "ready": cl.is_ready() if cl else False, "active": cl.active if cl else False,
             "senders_active": sum(1 for t in cl.auto_senders.values() if not t.done()) if cl else 0,
-            "senders_paused": len(cl.paused_senders) if cl else 0,
-            "senders": [],
+            "senders_paused": len(cl.paused_senders) if cl else 0, "senders": [],
         })
     return out
 
@@ -49,19 +46,15 @@ def _manual_map():
 
 def _auto_map():
     auto = be.load_auto_values()
-    out = {}
-    for f, i in auto.items():
-        if not isinstance(i, dict): continue
-        out[f] = {
-            "icon": i.get("icon", ""),
-            "value": i.get("value", 0),
-            "trend": i.get("trend_label", ""),       # Trend column
-            "trend_label": i.get("trend_label", ""),
-            "demand": i.get("demand", ""),           # Demand column "10/10"
-            "reason": i.get("reason", ""),
-            "updated": i.get("updated", 0),
-        }
-    return out
+    return {f: {
+        "icon": i.get("icon", ""),
+        "value": i.get("value", 0),
+        "trend": i.get("trend_label", ""),
+        "trend_label": i.get("trend_label", ""),
+        "demand": i.get("demand", ""),
+        "reason": i.get("reason", ""),
+        "updated": i.get("updated", 0),
+    } for f, i in auto.items() if isinstance(i, dict)}
 
 @app.get("/api/values")
 def api_values(): return {"manual": _manual_map(), "auto": _auto_map()}
@@ -166,7 +159,9 @@ def api_logs():
 @app.get("/api/autovalue/status")
 def api_autovalue_status():
     cfg = be.load_autovalue_config()
-    return {"channel_id": cfg.get("channel_id"), "save_demand": cfg.get("save_demand", True),
+    return {"channel_id": cfg.get("channel_id"),
+            "value_check_channel_id": cfg.get("value_check_channel_id"),
+            "save_demand": cfg.get("save_demand", True),
             "last_sync": cfg.get("last_sync", 0), "interval_seconds": 86400,
             "fruit_count": len(be.load_auto_values())}
 
@@ -176,6 +171,12 @@ def api_set_channel(channel_id: int):
     be.save_autovalue_config(cfg)
     return {"ok": True, "channel_id": channel_id}
 
+@app.post("/api/autovalue/checkchannel/{channel_id}")
+def api_set_checkchannel(channel_id: int):
+    cfg = be.load_autovalue_config(); cfg["value_check_channel_id"] = channel_id
+    be.save_autovalue_config(cfg)
+    return {"ok": True, "value_check_channel_id": channel_id}
+
 @app.post("/api/sync")
 async def api_sync():
     updated = 0; errors = []
@@ -183,6 +184,7 @@ async def api_sync():
         if not c.is_ready(): continue
         try:
             updated += await c.sync_from_channel()
+            updated += await c.sync_from_value_check()
             if be.ENABLE_WEB_SYNC:
                 updated += await c.sync_from_website()
         except Exception as e: errors.append(str(e))
