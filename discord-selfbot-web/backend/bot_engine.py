@@ -1020,7 +1020,7 @@ class SelfBotClient(discord.Client):
         except asyncio.CancelledError:
             return
 
-        async def sync_from_channel(self, channel_id=None, history_limit=200):
+    async def sync_from_channel(self, channel_id=None, history_limit=200):
         cfg = load_autovalue_config()
         target_id = channel_id or cfg.get("channel_id")
         save_demand = cfg.get("save_demand", True)
@@ -1061,7 +1061,6 @@ class SelfBotClient(discord.Client):
         sample_comp = []
 
         def collect_text(obj):
-            """Recursively gather strings from components (V2 containers, buttons, text displays)."""
             texts = []
             if obj is None:
                 return texts
@@ -1093,7 +1092,6 @@ class SelfBotClient(discord.Client):
                 msgs_count += 1
                 all_texts = []
 
-                # 1) Embeds
                 for emb in (m.embeds or []):
                     embeds_count += 1
                     title = (emb.title or "").strip()
@@ -1110,7 +1108,6 @@ class SelfBotClient(discord.Client):
                     if emb.author and emb.author.name:
                         all_texts.append(emb.author.name)
 
-                # 2) Components (new V2 containers)
                 if getattr(m, "components", None):
                     comp_count += len(m.components)
                     comp_texts = collect_text(m.components)
@@ -1118,7 +1115,6 @@ class SelfBotClient(discord.Client):
                         sample_comp.extend(comp_texts[:20])
                     all_texts.extend(comp_texts)
 
-                # 3) Plain content
                 if m.content:
                     all_texts.append(m.content)
 
@@ -1127,13 +1123,11 @@ class SelfBotClient(discord.Client):
 
                 full_text = "\n".join(all_texts)
 
-                # ---- Parse fruit name + demand / trend / value ----
                 fruit_name = None
                 tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\d+\s*of\s*\d+\)', full_text, re.IGNORECASE)
                 if tm:
                     fruit_name = tm.group(1).strip().lower()
                 else:
-                    # try first bold/plain line as fruit name
                     first_line = next((ln.strip() for ln in full_text.splitlines() if ln.strip()), "")
                     if first_line and len(first_line) < 60 and not any(x in first_line.lower() for x in ("reg demand", "reg trend", "why it changed", "vote on this")):
                         fruit_name = first_line.lower()
@@ -1157,7 +1151,6 @@ class SelfBotClient(discord.Client):
                 if vm:
                     val = parse_value_number(vm.group(1))
                 if val is None:
-                    # plain "frostbound — `12,600,000,000`"
                     vm2 = re.search(r'—\s*`?([\d.,]+\s*[KMB]?)`?', full_text)
                     if vm2:
                         val = parse_value_number(vm2.group(1))
