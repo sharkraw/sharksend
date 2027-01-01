@@ -1,7 +1,4 @@
-import os
-import json
-import time
-import asyncio
+import os, json, time, asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -57,20 +54,49 @@ def _auto_map():
                 "demand": i.get("demand", ""), "updated": i.get("updated", 0)}
             for f, i in auto.items() if isinstance(i, dict)}
 
-def _demands_list():
-    d = be.load_demands(); v = be.load_values()
-    return [{"fruit": k, "demand": t, "value": v.get(k, 0)} for k, t in d.items()]
+@app.get("/api/values")
+def api_values(): return {"manual": _manual_map(), "auto": _auto_map()}
 
-def _values_list():
-    v = be.load_values(); d = be.load_demands(); a = be.load_auto_values()
-    s = {}
-    for c in be.manager.clients: s.update(getattr(c, "value_sources", {}))
-    return [{
-        "fruit": k, "value": val, "demand": d.get(k, ""), "source": s.get(k, ""),
-        "icon": (a.get(k, {}) if isinstance(a, dict) else {}).get("icon", ""),
-        "trend": (a.get(k, {}) if isinstance(a, dict) else {}).get("trend", 0),
-        "updated": (a.get(k, {}) if isinstance(a, dict) else {}).get("updated", 0),
-    } for k, val in v.items()]
+@app.post("/api/values/manual")
+async def api_values_manual_add(request: Request):
+    data = await request.json()
+    fruit = (data.get("fruit") or "").strip().lower()
+    if not fruit: raise HTTPException(400, "fruit required")
+    try: value = float(data.get("value", 0))
+    except Exception: value = 0
+    manual = be.load_manual_values()
+    manual[fruit] = {"value": value,
+                     "icon": data.get("icon", "") or manual.get(fruit, {}).get("icon", ""),
+                     "demand": data.get("demand", "") or manual.get(fruit, {}).get("demand", "")}
+    be.save_manual_values(manual); be.merge_values()
+    return {"ok": True, "fruit": fruit}
+
+@app.delete("/api/values/manual/{fruit}")
+def api_values_manual_del(fruit: str):
+    manual = be.load_manual_values(); manual.pop(fruit.lower(), None)
+    be.save_manual_values(manual); be.merge_values()
+    return {"ok": True}
+
+@app.get("/api/demands")
+def api_demands():
+    d = be.load_demands()
+    return {k: str(v) for k, v in d.items()} if isinstance(d, dict) else {}
+
+@app.post("/api/demands")
+async def api_demands_add(request: Request):
+    data = await request.json()
+    fruit = (data.get("fruit") or "").strip().lower()
+    text = (data.get("text") or "").strip()
+    if not fruit: raise HTTPException(400, "fruit required")
+    demands = be.load_demands(); demands[fruit] = text
+    be.save_demands(demands); be.merge_values()
+    return {"ok": True, "fruit": fruit, "demand": text}
+
+@app.delete("/api/demands/{fruit}")
+def api_demands_del(fruit: str):
+    demands = be.load_demands(); demands.pop(fruit.lower(), None)
+    be.save_demands(demands)
+    return {"ok": True}
 
 @app.get("/api/clients")
 def api_clients_get(): return _clients_list()
@@ -118,56 +144,11 @@ def api_clients_delete(index: int):
     if 0 <= idx < len(tokens): tokens.pop(idx); be.save_tokens(tokens)
     return _clients_list()
 
-@app.get("/api/values")
-def api_values(): return {"manual": _manual_map(), "auto": _auto_map()}
-
-@app.get("/api/values/flat")
-def api_values_flat(): return _values_list()
-
-@app.post("/api/values/manual")
-async def api_values_manual_add(request: Request):
-    data = await request.json()
-    fruit = (data.get("fruit") or "").strip().lower()
-    if not fruit: raise HTTPException(400, "fruit required")
-    try: value = float(data.get("value", 0))
-    except Exception: value = 0
-    manual = be.load_manual_values()
-    manual[fruit] = {"value": value,
-                     "icon": data.get("icon", "") or manual.get(fruit, {}).get("icon", ""),
-                     "demand": data.get("demand", "") or manual.get(fruit, {}).get("demand", "")}
-    be.save_manual_values(manual); be.merge_values()
-    return {"ok": True, "fruit": fruit}
-
-@app.delete("/api/values/manual/{fruit}")
-def api_values_manual_del(fruit: str):
-    manual = be.load_manual_values(); manual.pop(fruit.lower(), None)
-    be.save_manual_values(manual); be.merge_values()
-    return {"ok": True}
-
-@app.get("/api/demands")
-def api_demands(): return _demands_list()
-
-@app.post("/api/demands")
-async def api_demands_add(request: Request):
-    data = await request.json()
-    fruit = (data.get("fruit") or "").strip().lower(); text = (data.get("text") or "").strip()
-    if not fruit: raise HTTPException(400, "fruit required")
-    demands = be.load_demands(); demands[fruit] = text
-    be.save_demands(demands); be.merge_values()
-    return {"ok": True, "fruit": fruit, "demand": text}
-
-@app.delete("/api/demands/{fruit}")
-def api_demands_del(fruit: str):
-    demands = be.load_demands(); demands.pop(fruit.lower(), None); be.save_demands(demands)
-    return {"ok": True}
-
 @app.get("/api/status")
 def api_status():
-    return {
-        "clients": _clients_list(), "count": len(be.manager.clients),
-        "active_senders": sum(sum(1 for t in c.auto_senders.values() if not t.done()) for c in be.manager.clients),
-        "auto_values": len(be.load_auto_values()), "manual_values": len(be.load_manual_values()),
-    }
+    return {"clients": _clients_list(), "count": len(be.manager.clients),
+            "active_senders": sum(sum(1 for t in c.auto_senders.values() if not t.done()) for c in be.manager.clients),
+            "auto_values": len(be.load_auto_values()), "manual_values": len(be.load_manual_values())}
 
 @app.get("/api/logs")
 def api_logs():
@@ -188,16 +169,6 @@ def api_set_channel(channel_id: int):
     be.save_autovalue_config(cfg)
     return {"ok": True, "channel_id": channel_id}
 
-@app.post("/api/autovalue/sync")
-async def api_autovalue_sync():
-    updated = 0; errors = []
-    for c in be.manager.clients:
-        if not c.is_ready(): continue
-        try: updated += await c.sync_from_channel()
-        except Exception as e: errors.append(str(e))
-    if not be.manager.clients: raise HTTPException(503, "No Discord clients connected yet")
-    return {"updated": updated, "errors": errors, "ts": int(time.time())}
-
 @app.post("/api/sync")
 async def api_sync():
     updated = 0; errors = []
@@ -214,33 +185,25 @@ def api_sync_status():
     cfg = be.load_autovalue_config()
     return {"time": cfg.get("last_sync", 0), "count": len(be.load_auto_values())}
 
-@app.get("/api/debug/channel/{cid}")
-async def debug_channel(cid: int):
-    out = []
-    for c in be.manager.clients:
-        if not c.is_ready(): continue
-        ch = c.get_channel(cid)
-        if not ch: continue
-        async for m in ch.history(limit=30):
-            raw = getattr(m, "_raw_data", None) or getattr(m, "data", None) or {}
-            out.append({
-                "id": m.id, "author": str(m.author), "content": (m.content or "")[:200],
-                "has_embed": bool(m.embeds), "embeds": [e.title for e in (m.embeds or [])],
-                "raw_keys": list(raw.keys()) if isinstance(raw, dict) else [],
-                "has_components": bool(raw.get("components")) if isinstance(raw, dict) else False,
-            })
-    return {"messages": out}
-
 @app.websocket("/ws/logs")
 async def ws_logs(websocket: WebSocket):
-    await websocket.accept(); sent = 0
+    await websocket.accept()
+    sent = {}
     try:
         while True:
-            all_logs = []
-            for c in be.manager.clients: all_logs.extend(getattr(c, "_logs", []))
-            if len(all_logs) < sent: sent = 0
-            for line in all_logs[sent:]:
-                await websocket.send_text(line); sent += 1
+            payload = {}
+            for i, c in enumerate(be.manager.clients, start=1):
+                logs = list(getattr(c, "_logs", []))
+                prev = sent.get(i, 0)
+                if len(logs) < prev: prev = 0
+                new_lines = logs[prev:]
+                if new_lines:
+                    sent[i] = len(logs)
+                    payload[str(i)] = new_lines
+            if payload:
+                await websocket.send_json(payload)
             await asyncio.sleep(1)
-    except WebSocketDisconnect: pass
-    except Exception: pass
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
