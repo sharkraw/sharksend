@@ -260,6 +260,39 @@ def _norm_fruit_name(name):
     n = re.sub(r'[^\w\s\-]', '', n)
     return re.sub(r'\s+', ' ', n).strip()
 
+def resolve_fruit_key(name, auto, manual=None):
+    """Match a parsed fruit name against existing auto/manual keys."""
+    n = _norm_fruit_name(name)
+    if not n:
+        return name
+    if n in auto:
+        return n
+    if manual and n in manual:
+        return n
+    joined = n.replace(" ", "")
+    for k in auto:
+        kn = _norm_fruit_name(k)
+        knj = kn.replace(" ", "")
+        if kn == n or knj == joined or n in kn or kn in n or joined in knj or knj in joined:
+            return k
+    if manual:
+        for k in manual:
+            kn = _norm_fruit_name(k)
+            knj = kn.replace(" ", "")
+            if kn == n or knj == joined or n in kn or kn in n or joined in knj or knj in joined:
+                return k
+    toks = n.split()
+    for k in auto:
+        kn = _norm_fruit_name(k)
+        if toks and all(t in kn for t in toks):
+            return k
+    if manual:
+        for k in manual:
+            kn = _norm_fruit_name(k)
+            if toks and all(t in kn for t in toks):
+                return k
+    return n
+
 def parse_bfv_bulletin(full_text):
     out = []
     for raw_line in (full_text or "").splitlines():
@@ -1123,11 +1156,12 @@ class SelfBotClient(discord.Client):
 
     async def _process_autovalue_text(self, text):
         auto = load_auto_values()
+        manual = load_manual_values()
         now = int(time.time())
         cfg = load_autovalue_config()
         card = parse_bfv_card(text)
         if card:
-            f = card["fruit"]
+            f = resolve_fruit_key(card["fruit"], auto, manual)
             prev = auto.get(f, {})
             auto[f] = {
                 "value": float(prev.get("value", 0)) if isinstance(prev, dict) else 0,
@@ -1145,7 +1179,8 @@ class SelfBotClient(discord.Client):
         bulk = parse_bfv_bulletin(text)
         if bulk:
             for entry in bulk:
-                f = entry["fruit"]; prev = auto.get(f, {}); nv = entry["value"]
+                f = resolve_fruit_key(entry["fruit"], auto, manual)
+                prev = auto.get(f, {}); nv = entry["value"]
                 pv = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
                 auto[f] = {
                     "value": nv,
@@ -1228,34 +1263,50 @@ class SelfBotClient(discord.Client):
             return
         await self._process_autovalue_text(text)
 
-    async def sync_from_channel_raw(self, channel_id=None, limit=200):
+    async def sync_from_channel_raw(self, channel_id=None, max_messages=500):
         cfg = load_autovalue_config()
         target_id = channel_id or cfg.get("channel_id")
         if not target_id:
             self.log("⚠️ AutoValue: no channel_id configured")
             return 0
         auto = load_auto_values()
+        manual = load_manual_values()
         updated = 0
         now = int(time.time())
         import aiohttp
-        url = f"https://discord.com/api/v10/channels/{target_id}/messages?limit={limit}"
+
         headers = {
             "Authorization": self.token,
             "User-Agent": "DiscordBot (https://github.com/sharkraw/sharksend, 1.0)",
         }
+        all_msgs = []
+        before = None
+        per_page = 100
+
         try:
             async with aiohttp.ClientSession() as s:
-                async with s.get(url, headers=headers, timeout=20) as resp:
-                    if resp.status != 200:
-                        self.log(f"⚠️ raw fetch: HTTP {resp.status}")
-                        return 0
-                    data = await resp.json()
+                while len(all_msgs) < max_messages:
+                    url = f"https://discord.com/api/v10/channels/{target_id}/messages?limit={per_page}"
+                    if before:
+                        url += f"&before={before}"
+                    async with s.get(url, headers=headers, timeout=20) as resp:
+                        if resp.status != 200:
+                            self.log(f"⚠️ raw fetch: HTTP {resp.status}")
+                            break
+                        batch = await resp.json()
+                        if not batch:
+                            break
+                        all_msgs.extend(batch)
+                        if len(batch) < per_page:
+                            break
+                        before = batch[-1]["id"]
         except Exception as e:
             self.log(f"⚠️ raw fetch error: {e}")
-            return 0
+            if not all_msgs:
+                return 0
 
-        # Discord returns newest → oldest; reverse so bulletins apply before cards
-        data = list(reversed(data))
+        # newest → oldest from Discord; reverse so bulletins apply before cards
+        all_msgs = list(reversed(all_msgs))
 
         def _w(o, out, d=0):
             if d > 14 or o is None: return
@@ -1274,7 +1325,7 @@ class SelfBotClient(discord.Client):
             if isinstance(o, list):
                 for i in o: _w(i, out, d + 1)
 
-        for msg in data:
+        for msg in all_msgs:
             if not isinstance(msg, dict):
                 continue
             texts = []
@@ -1293,7 +1344,8 @@ class SelfBotClient(discord.Client):
                 self.log(f"[AV RAW-API] msg={msg.get('id')} text={full_text[:500]!r}")
             card = parse_bfv_card(full_text)
             if card:
-                f = card["fruit"]; prev = auto.get(f, {})
+                f = resolve_fruit_key(card["fruit"], auto, manual)
+                prev = auto.get(f, {})
                 auto[f] = {
                     "value": float(prev.get("value", 0)) if isinstance(prev, dict) else 0,
                     "icon": prev.get("icon", ""),
@@ -1308,7 +1360,8 @@ class SelfBotClient(discord.Client):
             bulk = parse_bfv_bulletin(full_text)
             if bulk:
                 for entry in bulk:
-                    f = entry["fruit"]; prev = auto.get(f, {}); nv = entry["value"]
+                    f = resolve_fruit_key(entry["fruit"], auto, manual)
+                    prev = auto.get(f, {}); nv = entry["value"]
                     pv = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
                     auto[f] = {
                         "value": nv,
@@ -1326,10 +1379,10 @@ class SelfBotClient(discord.Client):
             merge_values()
             cfg["last_sync"] = now
             save_autovalue_config(cfg)
-        self.log(f"✅ AutoValue raw-api synced {updated} fruits from {len(data)} msgs")
+        self.log(f"✅ AutoValue raw-api synced {updated} fruits from {len(all_msgs)} msgs")
         return updated
 
-    async def sync_from_channel(self, channel_id=None, history_limit=200):
+    async def sync_from_channel(self, channel_id=None, history_limit=500):
         return await self.sync_from_channel_raw(channel_id, history_limit)
 
     async def _cmd_autovalue(self, message, parts, cmd_content):
