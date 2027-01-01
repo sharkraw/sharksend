@@ -78,6 +78,7 @@ def _auto_map():
                 "icon": info.get("icon", ""),
                 "value": info.get("value", 0),
                 "trend": info.get("trend", 0),
+                "trend_label": info.get("trend_label", ""),
                 "demand": info.get("demand", ""),
                 "updated": info.get("updated", 0),
             }
@@ -325,6 +326,19 @@ def api_sync_status():
         "time": cfg.get("last_sync", 0),
         "count": len(be.load_auto_values()),
     }
+
+# ---------- SCRAPE WEBSITE ----------
+@app.post("/api/sync/website")
+async def api_sync_website():
+    updated = 0
+    for c in be.manager.clients:
+        if not c.is_ready():
+            continue
+        try:
+            updated += await c.sync_from_website()
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
+    return {"ok": True, "updated": updated}
 
 # ---------- DEBUG ----------
 @app.get("/api/debug/channel/{cid}")
