@@ -24,6 +24,7 @@ RE_CUSTOM_EMOJI = re.compile(r'^<a?:(\w+):(\d+)>$')
 PERMANENT_HTTP_CODES = {50006, 50035, 200000}
 POLL_EMOJI = ["1️⃣","2️⃣","3️⃣","4️⃣","5️⃣","6️⃣","7️⃣","8️⃣","9️⃣","🔟"]
 GIVEAWAY_EMOJI = "🎉"
+
 EIGHT_BALL = ["It is certain.", "Without a doubt.", "Yes — definitely.", "You may rely on it.",
     "Most likely.", "Outlook good.", "Signs point to yes.", "Reply hazy, try again.",
     "Ask again later.", "Better not tell you now.", "Cannot predict now.",
@@ -163,6 +164,10 @@ def _norm_fruit_name(name):
     n = re.sub(r'\(permanent\)', ' permanent', n)
     n = re.sub(r'\(physical\)', ' physical', n)
     n = re.sub(r'\(regular\)', ' regular', n)
+    n = re.sub(r'\(north\)', ' north', n)
+    n = re.sub(r'\(west\)', ' west', n)
+    n = re.sub(r'\(east\)', ' east', n)
+    n = re.sub(r'\(south\)', ' south', n)
     n = re.sub(r'^[^\w]+', '', n)
     n = re.sub(r'[^\w\s\-\(\)]', ' ', n)
     n = re.sub(r'\s+', ' ', n).strip()
@@ -212,14 +217,15 @@ def parse_bfv_bulletin(full_text):
     return out
 
 def parse_bfv_card(full_text):
-    """Only real cards: require 'Fruit (N of M)' header."""
+    """Return dict with trend_label = trend word/arrow, demand = number (x/10), reason."""
     if not full_text: return None
     tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\s*\d+\s*of\s*\d+\s*\)', full_text, re.IGNORECASE)
     if not tm: return None
     fruit = _norm_fruit_name(tm.group(1))
     if not fruit or len(fruit) < 2: return None
 
-    trend_label, demand = "", ""
+    # TREND: arrow pair or single word (this is the Trend column)
+    trend_label = ""
     tm_t = re.search(
         r'(Unstable|Stable|Rising|Lowering|Fluctuating|Overpaid|Underpaid|High|Low)\s*'
         r'(?:→|->|=>|to)\s*'
@@ -227,15 +233,25 @@ def parse_bfv_card(full_text):
         full_text, re.IGNORECASE)
     if tm_t:
         old_t = tm_t.group(1).capitalize(); new_t = tm_t.group(2).capitalize()
-        trend_label = f"{old_t} → {new_t}"; demand = new_t
+        trend_label = f"{old_t} → {new_t}"
     else:
         tm_single = re.search(r'\b(Stable|Rising|Lowering|Unstable|Fluctuating|Overpaid)\b', full_text, re.IGNORECASE)
         if tm_single:
-            demand = tm_single.group(1).capitalize(); trend_label = demand
+            trend_label = tm_single.group(1).capitalize()
+
+    # DEMAND: number like 8/10, 10/10, or "Demand 6"
+    demand = ""
+    dm = re.search(r'(?:demand\s*[:\-]?\s*)?\b(\d{1,2})\s*/\s*10\b', full_text, re.IGNORECASE)
+    if dm:
+        demand = f"{dm.group(1)}/10"
+    else:
+        dm2 = re.search(r'\bdemand\s*[:\-]\s*(\d{1,2})\b', full_text, re.IGNORECASE)
+        if dm2: demand = dm2.group(1)
 
     reason = ""
     rm = re.search(r'(?:why\s+it\s+changed|reason)\s*[:\-]\s*(.+)', full_text, re.IGNORECASE)
     if rm: reason = rm.group(1).strip().splitlines()[0]
+
     return {"fruit": fruit, "trend_label": trend_label, "demand": demand, "reason": reason}
 
 def parse_duration(text, strict=False):
@@ -852,7 +868,7 @@ class SelfBotClient(discord.Client):
             }
             save_auto_values(auto); merge_values()
             cfg["last_sync"] = now; save_autovalue_config(cfg)
-            self.log(f"⚡ AutoValue card: {f} ({card['trend_label']})")
+            self.log(f"⚡ AutoValue card: {f} trend={card['trend_label']!r} demand={card['demand']!r}")
             return True
         bulk = parse_bfv_bulletin(text)
         if bulk:
