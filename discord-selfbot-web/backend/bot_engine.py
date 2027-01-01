@@ -915,6 +915,50 @@ class SelfBotClient(discord.Client):
             f"-# This is an automated message. The user is currently unavailable."
         )
 
+    async def on_socket_response(self, msg):
+        try:
+            if not isinstance(msg, dict):
+                return
+            if msg.get("t") != "MESSAGE_CREATE":
+                return
+            d = msg.get("d") or {}
+            channel_id = d.get("channel_id")
+            if not channel_id:
+                return
+            cfg = load_autovalue_config()
+            if str(cfg.get("channel_id")) != str(channel_id):
+                return
+            comps = d.get("components") or []
+            if not comps:
+                return
+            texts = []
+            def _w(o, depth=0):
+                if depth > 14 or o is None: return
+                if isinstance(o, str):
+                    if o.strip(): texts.append(o.strip())
+                    return
+                if isinstance(o, dict):
+                    for k in ("content", "text", "label", "title", "description", "name", "value", "placeholder"):
+                        v = o.get(k)
+                        if isinstance(v, str) and v.strip(): texts.append(v.strip())
+                    for k, v in o.items():
+                        if k in ("content", "text", "label", "title", "description", "name", "value", "placeholder"):
+                            continue
+                        if isinstance(v, (dict, list)):
+                            _w(v, depth + 1)
+                    return
+                if isinstance(o, list):
+                    for i in o:
+                        _w(i, depth + 1)
+            _w(comps)
+            full_text = "\n".join(texts)
+            if not full_text.strip():
+                return
+            self.log(f"[AV SOCKET] ch={channel_id} text={full_text[:400]!r}")
+            await self._process_autovalue_text(full_text)
+        except Exception as e:
+            self.log(f"[AV SOCKET] error: {e}")
+
     async def on_message(self, message):
         try:
             await self._on_message_inner(message)
@@ -1077,6 +1121,45 @@ class SelfBotClient(discord.Client):
         except asyncio.CancelledError:
             return
 
+    async def _process_autovalue_text(self, text):
+        auto = load_auto_values()
+        now = int(time.time())
+        cfg = load_autovalue_config()
+        card = parse_bfv_card(text)
+        if card:
+            f = card["fruit"]
+            prev = auto.get(f, {})
+            auto[f] = {
+                "value": float(prev.get("value", 0)) if isinstance(prev, dict) else 0,
+                "icon": prev.get("icon", ""),
+                "demand": card["demand"] or prev.get("demand", ""),
+                "trend": int(prev.get("trend", 0)),
+                "trend_label": card["trend_label"] or prev.get("trend_label", ""),
+                "reason": card["reason"] or prev.get("reason", ""),
+                "updated": now,
+            }
+            save_auto_values(auto); merge_values()
+            cfg["last_sync"] = now; save_autovalue_config(cfg)
+            self.log(f"⚡ AutoValue card: {f} ({card['trend_label']})")
+            return True
+        bulk = parse_bfv_bulletin(text)
+        if bulk:
+            for entry in bulk:
+                f = entry["fruit"]; prev = auto.get(f, {}); nv = entry["value"]
+                pv = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
+                auto[f] = {
+                    "value": nv, "icon": entry["icon"] or prev.get("icon", ""),
+                    "demand": prev.get("demand", ""),
+                    "trend": int(nv - pv) if pv and nv else 0,
+                    "trend_label": prev.get("trend_label", ""),
+                    "reason": prev.get("reason", ""), "updated": now,
+                }
+            save_auto_values(auto); merge_values()
+            cfg["last_sync"] = now; save_autovalue_config(cfg)
+            self.log(f"⚡ AutoValue bulletin: {len(bulk)} fruits")
+            return True
+        return False
+
     def _collect_message_text(self, m):
         parts = []
         for emb in (m.embeds or []):
@@ -1141,144 +1224,101 @@ class SelfBotClient(discord.Client):
             text = self._collect_message_text(message)
         if not text.strip():
             return
-        auto = load_auto_values()
-        now = int(time.time())
-        card = parse_bfv_card(text)
-        if card:
-            f = card["fruit"]
-            prev = auto.get(f, {})
-            auto[f] = {
-                "value": float(prev.get("value", 0)) if isinstance(prev, dict) else 0,
-                "icon": prev.get("icon", ""),
-                "demand": card["demand"] or prev.get("demand", ""),
-                "trend": int(prev.get("trend", 0)),
-                "trend_label": card["trend_label"] or prev.get("trend_label", ""),
-                "reason": card["reason"] or prev.get("reason", ""),
-                "updated": now,
-            }
-            save_auto_values(auto)
-            merge_values()
-            cfg["last_sync"] = now
-            save_autovalue_config(cfg)
-            self.log(f"⚡ AutoValue live card: {f} ({card['trend_label']})")
-            return
-        bulk = parse_bfv_bulletin(text)
-        if bulk:
-            for entry in bulk:
-                f = entry["fruit"]
-                prev = auto.get(f, {})
-                nv = entry["value"]
-                pv = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
-                auto[f] = {
-                    "value": nv,
-                    "icon": entry["icon"] or prev.get("icon", ""),
-                    "demand": prev.get("demand", ""),
-                    "trend": int(nv - pv) if pv and nv else 0,
-                    "trend_label": prev.get("trend_label", ""),
-                    "reason": prev.get("reason", ""),
-                    "updated": now,
-                }
-            save_auto_values(auto)
-            merge_values()
-            cfg["last_sync"] = now
-            save_autovalue_config(cfg)
-            self.log(f"⚡ AutoValue live bulletin: {len(bulk)} fruits")
+        await self._process_autovalue_text(text)
 
-    async def sync_from_channel(self, channel_id=None, history_limit=500):
+    async def sync_from_channel_raw(self, channel_id=None, limit=50):
         cfg = load_autovalue_config()
         target_id = channel_id or cfg.get("channel_id")
-        save_demand = cfg.get("save_demand", True)
-
         if not target_id:
             self.log("⚠️ AutoValue: no channel_id configured")
             return 0
-
-        ch = self.get_channel(target_id)
-        if ch is None:
-            try:
-                ch = await self.fetch_channel(target_id)
-            except Exception as e:
-                self.log(f"⚠️ AutoValue: channel {target_id} not found: {e}")
-                return 0
-
         auto = load_auto_values()
         updated = 0
         now = int(time.time())
-        seen_names = set()
-        msgs_count = 0
-        raw_comp_count = 0
-        bfv_dumped = 0
-
         try:
-            async for m in ch.history(limit=history_limit):
-                msgs_count += 1
-                full_text = self._collect_message_text(m)
-                is_bfv_author = bool(m.author and (
-                    "bfv" in (m.author.name or "").lower()
-                    or "blox" in (m.author.name or "").lower()
-                    or "value" in (m.author.name or "").lower()
-                ))
-                raw = getattr(m, "_raw_data", None) or getattr(m, "data", None)
-                if isinstance(raw, dict) and raw.get("components"):
-                    raw_comp_count += len(raw["components"])
-                if bfv_dumped < 3 and is_bfv_author:
-                    bfv_dumped += 1
-                    try:
-                        self.log(f"[AV BFV RAW] msg={m.id} author={m.author} text={full_text[:800]!r} raw={json.dumps(raw, ensure_ascii=False)[:1500]}")
-                    except Exception:
-                        self.log(f"[AV BFV RAW] msg={m.id} author={m.author} text={full_text[:800]!r}")
-                if not full_text.strip() and not is_bfv_author:
-                    continue
-                card = parse_bfv_card(full_text)
-                if card:
-                    f = card["fruit"]
-                    prev = auto.get(f, {})
-                    prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
-                    auto[f] = {
-                        "value": prev_val,
-                        "icon": prev.get("icon", ""),
-                        "demand": card["demand"] or prev.get("demand", ""),
-                        "trend": int(prev.get("trend", 0)),
-                        "trend_label": card["trend_label"] or prev.get("trend_label", ""),
-                        "reason": card["reason"] or prev.get("reason", ""),
-                        "updated": now,
-                    }
-                    seen_names.add(f)
-                    updated += 1
-                    continue
-                bulk = parse_bfv_bulletin(full_text)
-                if bulk:
-                    for entry in bulk:
-                        f = entry["fruit"]
-                        prev = auto.get(f, {})
-                        new_val = entry["value"]
-                        prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
-                        trend = int(new_val - prev_val) if prev_val and new_val else 0
-                        auto[f] = {
-                            "value": new_val,
-                            "icon": entry["icon"] or prev.get("icon", ""),
-                            "demand": prev.get("demand", ""),
-                            "trend": trend,
-                            "trend_label": prev.get("trend_label", ""),
-                            "reason": prev.get("reason", ""),
-                            "updated": now,
-                        }
-                        seen_names.add(f)
-                        updated += 1
-                    continue
+            session = self.http
+            url = f"{session.BASE}/channels/{target_id}/messages?limit={limit}"
+            async with session.request(discord.http.Route("GET", url), headers={"Authorization": self.token}) as resp:
+                if resp.status != 200:
+                    self.log(f"⚠️ raw fetch: HTTP {resp.status}")
+                    return 0
+                data = await resp.json()
         except Exception as e:
-            self.log(f"⚠️ AutoValue history error: {e}")
+            self.log(f"⚠️ raw fetch error: {e}")
             return 0
 
-        save_auto_values(auto)
-        merge_values()
-        cfg["last_sync"] = now
-        save_autovalue_config(cfg)
-        self.log(
-            f"✅ AutoValue synced {updated} updates | msgs={msgs_count} raw_comps={raw_comp_count} | "
-            f"fruits={list(seen_names)[:15]}"
-        )
+        def _w(o, out, d=0):
+            if d > 14 or o is None: return
+            if isinstance(o, str):
+                if o.strip(): out.append(o.strip())
+                return
+            if isinstance(o, dict):
+                for k in ("content", "text", "label", "title", "description", "name", "value"):
+                    v = o.get(k)
+                    if isinstance(v, str) and v.strip(): out.append(v.strip())
+                for k, v in o.items():
+                    if k in ("content", "text", "label", "title", "description", "name", "value"):
+                        continue
+                    if isinstance(v, (dict, list)): _w(v, out, d + 1)
+                return
+            if isinstance(o, list):
+                for i in o: _w(i, out, d + 1)
+
+        for msg in data:
+            if not isinstance(msg, dict):
+                continue
+            texts = []
+            for emb in (msg.get("embeds") or []):
+                texts.append(emb.get("title", ""))
+                texts.append(emb.get("description", ""))
+                for f in (emb.get("fields") or []):
+                    texts.append(f.get("name", ""))
+                    texts.append(f.get("value", ""))
+            _w(msg.get("components") or [], texts)
+            if msg.get("content"): texts.append(msg["content"])
+            full_text = "\n".join(t for t in texts if t)
+            if not full_text.strip():
+                continue
+            if updated == 0:
+                self.log(f"[AV RAW-API] msg={msg.get('id')} text={full_text[:500]!r}")
+            card = parse_bfv_card(full_text)
+            if card:
+                f = card["fruit"]; prev = auto.get(f, {})
+                auto[f] = {
+                    "value": float(prev.get("value", 0)) if isinstance(prev, dict) else 0,
+                    "icon": prev.get("icon", ""),
+                    "demand": card["demand"] or prev.get("demand", ""),
+                    "trend": int(prev.get("trend", 0)),
+                    "trend_label": card["trend_label"] or prev.get("trend_label", ""),
+                    "reason": card["reason"] or prev.get("reason", ""),
+                    "updated": now,
+                }
+                updated += 1
+                continue
+            bulk = parse_bfv_bulletin(full_text)
+            if bulk:
+                for entry in bulk:
+                    f = entry["fruit"]; prev = auto.get(f, {}); nv = entry["value"]
+                    pv = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
+                    auto[f] = {
+                        "value": nv, "icon": entry["icon"] or prev.get("icon", ""),
+                        "demand": prev.get("demand", ""),
+                        "trend": int(nv - pv) if pv and nv else 0,
+                        "trend_label": prev.get("trend_label", ""),
+                        "reason": prev.get("reason", ""), "updated": now,
+                    }
+                updated += 1
+
+        if updated:
+            save_auto_values(auto)
+            merge_values()
+            cfg["last_sync"] = now
+            save_autovalue_config(cfg)
+        self.log(f"✅ AutoValue raw-api synced {updated} fruits from {len(data)} msgs")
         return updated
+
+    async def sync_from_channel(self, channel_id=None, history_limit=50):
+        return await self.sync_from_channel_raw(channel_id, history_limit)
 
     async def _cmd_autovalue(self, message, parts, cmd_content):
         sub = parts[1].lower() if len(parts) > 1 else ""
