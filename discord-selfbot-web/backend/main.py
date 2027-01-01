@@ -326,6 +326,29 @@ def api_sync_status():
         "count": len(be.load_auto_values()),
     }
 
+# ---------- DEBUG ----------
+@app.get("/api/debug/channel/{cid}")
+async def debug_channel(cid: int):
+    out = []
+    for c in be.manager.clients:
+        if not c.is_ready():
+            continue
+        ch = c.get_channel(cid)
+        if not ch:
+            continue
+        async for m in ch.history(limit=30):
+            raw = getattr(m, "_raw_data", None) or getattr(m, "data", None) or {}
+            out.append({
+                "id": m.id,
+                "author": str(m.author),
+                "content": (m.content or "")[:200],
+                "has_embed": bool(m.embeds),
+                "embeds": [e.title for e in (m.embeds or [])],
+                "raw_keys": list(raw.keys()) if isinstance(raw, dict) else [],
+                "has_components": bool(raw.get("components")) if isinstance(raw, dict) else False,
+            })
+    return {"messages": out}
+
 # ---------- WEBSOCKET LOGS ----------
 @app.websocket("/ws/logs")
 async def ws_logs(websocket: WebSocket):
