@@ -49,10 +49,19 @@ def _manual_map():
 
 def _auto_map():
     auto = be.load_auto_values()
-    return {f: {"icon": i.get("icon", ""), "value": i.get("value", 0),
-                "trend": i.get("trend_label", ""), "trend_label": i.get("trend_label", ""),
-                "demand": i.get("demand", ""), "updated": i.get("updated", 0)}
-            for f, i in auto.items() if isinstance(i, dict)}
+    out = {}
+    for f, i in auto.items():
+        if not isinstance(i, dict): continue
+        out[f] = {
+            "icon": i.get("icon", ""),
+            "value": i.get("value", 0),
+            "trend": i.get("trend_label", ""),      # Dashboard "Trend" column
+            "trend_label": i.get("trend_label", ""),
+            "demand": i.get("demand", ""),          # Dashboard "Demand" column ("8/10")
+            "reason": i.get("reason", ""),
+            "updated": i.get("updated", 0),
+        }
+    return out
 
 @app.get("/api/values")
 def api_values(): return {"manual": _manual_map(), "auto": _auto_map()}
