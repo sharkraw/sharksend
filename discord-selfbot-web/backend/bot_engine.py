@@ -1026,21 +1026,8 @@ class SelfBotClient(discord.Client):
         save_demand = cfg.get("save_demand", True)
 
         if not target_id:
-            found = None
-            for g in self.guilds:
-                if "blox fruit" in g.name.lower() or "bfv" in g.name.lower():
-                    for ch in g.text_channels:
-                        if "value-update" in ch.name.lower() or "value_update" in ch.name.lower():
-                            found = ch
-                            break
-                if found:
-                    break
-            if not found:
-                self.log("⚠️ AutoValue: could not find #value-updates channel")
-                return 0
-            target_id = found.id
-            cfg["channel_id"] = target_id
-            save_autovalue_config(cfg)
+            self.log("⚠️ AutoValue: no channel_id configured")
+            return 0
 
         ch = self.get_channel(target_id)
         if ch is None:
@@ -1055,82 +1042,96 @@ class SelfBotClient(discord.Client):
         now = int(time.time())
         seen_names = set()
         msgs_count = 0
-        embeds_count = 0
-        comp_count = 0
-        sample_titles = []
-        sample_comp = []
+        raw_comp_count = 0
+        sample_raw = []
 
-        def collect_text(obj):
-            texts = []
-            if obj is None:
-                return texts
+        def extract_strings(obj, depth=0):
+            out = []
+            if depth > 10 or obj is None:
+                return out
             if isinstance(obj, str):
                 if obj.strip():
-                    texts.append(obj.strip())
-                return texts
+                    out.append(obj.strip())
+                return out
             if isinstance(obj, dict):
-                for k in ("content", "label", "name", "value", "title", "description", "text", "placeholder"):
-                    if k in obj and isinstance(obj[k], str) and obj[k].strip():
-                        texts.append(obj[k].strip())
-                for v in obj.values():
-                    if isinstance(v, (dict, list)):
-                        texts.extend(collect_text(v))
-                return texts
+                for k, v in obj.items():
+                    if k in ("content", "label", "name", "value", "title", "description", "text", "placeholder", "custom_id"):
+                        if isinstance(v, str) and v.strip():
+                            out.append(v.strip())
+                    elif isinstance(v, (dict, list)):
+                        out.extend(extract_strings(v, depth + 1))
+                return out
             if isinstance(obj, list):
                 for item in obj:
-                    texts.extend(collect_text(item))
-                return texts
-            if hasattr(obj, "to_dict"):
+                    out.extend(extract_strings(item, depth + 1))
+                return out
+            return out
+
+        def get_raw_components(m):
+            for attr in ("_raw_data", "data", "_data"):
+                raw = getattr(m, attr, None)
+                if isinstance(raw, dict) and raw.get("components"):
+                    return raw["components"]
+            comps = getattr(m, "components", None)
+            if comps:
                 try:
-                    return collect_text(obj.to_dict())
+                    return [c.to_dict() if hasattr(c, "to_dict") else c for c in comps]
                 except Exception:
-                    return texts
-            return texts
+                    pass
+            return []
 
         try:
             async for m in ch.history(limit=history_limit):
                 msgs_count += 1
-                all_texts = []
+                raw_comps = get_raw_components(m)
+                if raw_comps:
+                    raw_comp_count += len(raw_comps)
+
+                texts = []
 
                 for emb in (m.embeds or []):
-                    embeds_count += 1
-                    title = (emb.title or "").strip()
-                    desc = (emb.description or "").strip()
-                    footer = (emb.footer.text or "").strip() if emb.footer else ""
-                    if len(sample_titles) < 5:
-                        sample_titles.append(title[:80])
-                    all_texts.append(title)
-                    all_texts.append(desc)
-                    all_texts.append(footer)
+                    texts.append(emb.title or "")
+                    texts.append(emb.description or "")
                     for f in (emb.fields or []):
-                        all_texts.append(f.name or "")
-                        all_texts.append(f.value or "")
-                    if emb.author and emb.author.name:
-                        all_texts.append(emb.author.name)
+                        texts.append(f.name or "")
+                        texts.append(f.value or "")
 
-                if getattr(m, "components", None):
-                    comp_count += len(m.components)
-                    comp_texts = collect_text(m.components)
-                    if comp_texts and len(sample_comp) < 20:
-                        sample_comp.extend(comp_texts[:20])
-                    all_texts.extend(comp_texts)
+                if raw_comps:
+                    comp_texts = extract_strings(raw_comps)
+                    if comp_texts and len(sample_raw) < 30:
+                        sample_raw.extend(comp_texts[:30])
+                    texts.extend(comp_texts)
 
                 if m.content:
-                    all_texts.append(m.content)
+                    texts.append(m.content)
 
-                if not all_texts:
+                if m.author:
+                    texts.append(str(m.author))
+
+                full_text = "\n".join(t for t in texts if t)
+                if not full_text.strip():
                     continue
-
-                full_text = "\n".join(all_texts)
 
                 fruit_name = None
                 tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\d+\s*of\s*\d+\)', full_text, re.IGNORECASE)
                 if tm:
                     fruit_name = tm.group(1).strip().lower()
                 else:
-                    first_line = next((ln.strip() for ln in full_text.splitlines() if ln.strip()), "")
-                    if first_line and len(first_line) < 60 and not any(x in first_line.lower() for x in ("reg demand", "reg trend", "why it changed", "vote on this")):
-                        fruit_name = first_line.lower()
+                    for line in full_text.splitlines():
+                        ln = line.strip()
+                        if not ln:
+                            continue
+                        low = ln.lower()
+                        if any(skip in low for skip in (
+                            "blox fruits values", "value update", "reg demand", "reg trend",
+                            "why it changed", "vote on this", "january", "february", "march",
+                            "april", "may", "june", "july", "august", "september", "october",
+                            "november", "december"
+                        )):
+                            continue
+                        if len(ln) < 60:
+                            fruit_name = ln.lower()
+                            break
 
                 if not fruit_name:
                     continue
@@ -1138,7 +1139,7 @@ class SelfBotClient(discord.Client):
                 fruit_name = re.sub(r'^permanent\s+', '', fruit_name)
                 fruit_name = re.sub(r'[^\w\s\-]', '', fruit_name)
                 fruit_name = re.sub(r'\s+', ' ', fruit_name).strip()
-                if not fruit_name or fruit_name in ("blox fruits values", "value update", "values"):
+                if not fruit_name or len(fruit_name) < 2:
                     continue
 
                 demand_val = None
@@ -1154,6 +1155,10 @@ class SelfBotClient(discord.Client):
                     vm2 = re.search(r'—\s*`?([\d.,]+\s*[KMB]?)`?', full_text)
                     if vm2:
                         val = parse_value_number(vm2.group(1))
+                if val is None:
+                    vm3 = re.search(r':\s*\*\*([\d.,]+\s*[KMB]?)\*\*', full_text)
+                    if vm3:
+                        val = parse_value_number(vm3.group(1))
 
                 trend_label = ""
                 tm_trend = re.search(
@@ -1188,10 +1193,8 @@ class SelfBotClient(discord.Client):
         cfg["last_sync"] = now
         save_autovalue_config(cfg)
         self.log(
-            f"✅ AutoValue synced {updated} updates from {ch} | "
-            f"msgs={msgs_count} embeds={embeds_count} comps={comp_count} | "
-            f"titles={sample_titles} | fruits={list(seen_names)[:10]} | "
-            f"sample={sample_comp[:8]}"
+            f"✅ AutoValue synced {updated} updates | msgs={msgs_count} raw_comps={raw_comp_count} | "
+            f"fruits={list(seen_names)[:15]} | sample={sample_raw[:12]}"
         )
         return updated
 
