@@ -249,36 +249,43 @@ def format_value(v):
         return str(v)
 
 # ===================== BFV PARSERS =====================
+def _strip_md(s):
+    return (s or "").replace("**", "").replace("__", "").replace("`", "").strip()
+
 def _norm_fruit_name(name):
-    n = (name or "").strip().lower()
+    n = _strip_md(name).lower()
     n = re.sub(r'\s*\(\d+\s*of\s*\d+\)\s*$', '', n)
     n = re.sub(r'^permanent\s+', '', n)
+    n = re.sub(r'^[^\w]+', '', n)
     n = re.sub(r'[^\w\s\-]', '', n)
     return re.sub(r'\s+', ' ', n).strip()
 
 def parse_bfv_bulletin(full_text):
-    """Parse lines like: • 🧊 frostbound — 12,600,000,000"""
     out = []
-    for line in (full_text or "").splitlines():
-        m = RE_AV_LINE.match(line)
+    for raw_line in (full_text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        clean = re.sub(r'^[•\-*⬆️⬇️\s]+', '', line)
+        clean = re.sub(r'<a?:\w+:\d+>', '', clean)
+        clean = re.sub(r'[\U0001F000-\U0001FAFF\u2600-\u27BF]', '', clean)
+        clean = _strip_md(clean).strip()
+        m = re.match(r'^([A-Za-z0-9\s\-\(\)&]+?)\s*[:—-]\s*([\d.,]+\s*[KMB]?)\b', clean, re.IGNORECASE)
         if not m:
             continue
         fruit = _norm_fruit_name(m.group(1))
         val = parse_value_number(m.group(2))
         if not fruit or val is None:
             continue
-        icon = ""
-        em = re.match(r'^\s*[•\-*]\s*(<a?:\w+:\d+>|[\U0001F000-\U0001FAFF\u2600-\u27BF])', line)
-        if em:
-            icon = em.group(1)
+        em = re.search(r'(<a?:\w+:\d+>|[\U0001F000-\U0001FAFF\u2600-\u27BF])', line)
+        icon = em.group(1) if em else ""
         out.append({"fruit": fruit, "value": val, "icon": icon})
     return out
 
 def parse_bfv_card(full_text):
-    """Parse trend cards: 'Requiem Eagle (1 of 44)' + 'Unstable → Stable' + 'Why it changed: ...'"""
-    if not full_text or not re.search(r'\(\d+\s*of\s*\d+\)', full_text):
+    if not full_text:
         return None
-    tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\d+\s*of\s*\d+\)', full_text, re.IGNORECASE)
+    tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\s*\d+\s*of\s*\d+\s*\)', full_text, re.IGNORECASE)
     if not tm:
         return None
     fruit = _norm_fruit_name(tm.group(1))
@@ -1069,7 +1076,7 @@ class SelfBotClient(discord.Client):
         except asyncio.CancelledError:
             return
 
-    async def sync_from_channel(self, channel_id=None, history_limit=200):
+    async def sync_from_channel(self, channel_id=None, history_limit=500):
         cfg = load_autovalue_config()
         target_id = channel_id or cfg.get("channel_id")
         save_demand = cfg.get("save_demand", True)
@@ -1160,6 +1167,9 @@ class SelfBotClient(discord.Client):
                 full_text = "\n".join(t for t in texts if t)
                 if not full_text.strip():
                     continue
+
+                if msgs_count <= 5:
+                    self.log(f"[AV DEBUG] msg={m.id} text={full_text[:300]!r}")
 
                 # --- 1) Trend card format ---
                 card = parse_bfv_card(full_text)
