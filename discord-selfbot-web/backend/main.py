@@ -42,15 +42,17 @@ def root():
 def _clients_list():
     out = []
     for i, username, uptime, lang, prefix in be.manager.list_clients_info():
+        cl = be.manager.clients[i - 1] if 1 <= i <= len(be.manager.clients) else None
         out.append({
             "index": i,
             "username": username,
             "uptime": uptime,
             "lang": lang,
             "prefix": prefix,
-            "ready": i <= len(be.manager.clients) and be.manager.clients[i - 1].is_ready(),
-            "senders_active": sum(1 for t in be.manager.clients[i - 1].auto_senders.values() if not t.done()) if i <= len(be.manager.clients) else 0,
-            "senders_paused": len(be.manager.clients[i - 1].paused_senders) if i <= len(be.manager.clients) else 0,
+            "ready": cl.is_ready() if cl else False,
+            "active": cl.active if cl else False,
+            "senders_active": sum(1 for t in cl.auto_senders.values() if not t.done()) if cl else 0,
+            "senders_paused": len(cl.paused_senders) if cl else 0,
             "senders": [],
         })
     return out
@@ -175,7 +177,7 @@ def api_clients_delete(index: int):
         be.save_tokens(tokens)
     return _clients_list()
 
-# ---------- VALUES (manual + auto for page.tsx) ----------
+# ---------- VALUES ----------
 @app.get("/api/values")
 def api_values():
     return {"manual": _manual_map(), "auto": _auto_map()}
@@ -255,7 +257,7 @@ def api_status():
 def api_logs():
     out = []
     for c in be.manager.clients:
-        out.extend(getattr(c, "_logs", []))
+        out.extend(be.get_client_logs(c))
     return {"logs": out[-200:]}
 
 # ---------- AUTOVALUE / SYNC ----------
