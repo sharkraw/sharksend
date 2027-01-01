@@ -1111,8 +1111,10 @@ class SelfBotClient(discord.Client):
                     _w(item, d + 1)
 
         raw = getattr(m, "_raw_data", None) or getattr(m, "data", None)
-        if isinstance(raw, dict) and raw.get("components"):
-            _w(raw["components"])
+        if isinstance(raw, dict):
+            for key in ("components", "content_components", "message_snapshots"):
+                if raw.get(key):
+                    _w(raw[key])
         comps = getattr(m, "components", None)
         if comps:
             try:
@@ -1121,8 +1123,10 @@ class SelfBotClient(discord.Client):
                 _w(comps)
         try:
             d = m.to_dict()
-            if isinstance(d, dict) and d.get("components"):
-                _w(d["components"])
+            if isinstance(d, dict):
+                for key in ("components", "content_components"):
+                    if d.get(key):
+                        _w(d[key])
         except Exception:
             pass
         return "\n".join(p for p in parts if p)
@@ -1203,43 +1207,28 @@ class SelfBotClient(discord.Client):
         seen_names = set()
         msgs_count = 0
         raw_comp_count = 0
+        bfv_dumped = 0
 
-        def _walk_raw(o, out, d=0):
-            if d > 14 or o is None:
-                return
-            if isinstance(o, str):
-                s = o.strip()
-                if s:
-                    out.append(s)
-                return
-            if isinstance(o, dict):
-                for k in ("content", "text", "label", "title", "description", "name", "value", "placeholder"):
-                    v = o.get(k)
-                    if isinstance(v, str) and v.strip():
-                        out.append(v.strip())
-                for k, v in o.items():
-                    if k in ("content", "text", "label", "title", "description", "name", "value", "placeholder"):
-                        continue
-                    if isinstance(v, (dict, list)):
-                        _walk_raw(v, out, d + 1)
-                return
-            if isinstance(o, list):
-                for item in o:
-                    _walk_raw(item, out, d + 1)
-
-        debug_dumped = 0
         try:
             async for m in ch.history(limit=history_limit):
                 msgs_count += 1
                 full_text = self._collect_message_text(m)
-                if not full_text.strip():
-                    continue
+                is_bfv_author = bool(m.author and (
+                    "bfv" in (m.author.name or "").lower()
+                    or "blox" in (m.author.name or "").lower()
+                    or "value" in (m.author.name or "").lower()
+                ))
                 raw = getattr(m, "_raw_data", None) or getattr(m, "data", None)
                 if isinstance(raw, dict) and raw.get("components"):
                     raw_comp_count += len(raw["components"])
-                if debug_dumped < 2:
-                    debug_dumped += 1
-                    self.log(f"[AV RAW] msg={m.id} text={full_text[:600]!r}")
+                if bfv_dumped < 3 and is_bfv_author:
+                    bfv_dumped += 1
+                    try:
+                        self.log(f"[AV BFV RAW] msg={m.id} author={m.author} text={full_text[:800]!r} raw={json.dumps(raw, ensure_ascii=False)[:1500]}")
+                    except Exception:
+                        self.log(f"[AV BFV RAW] msg={m.id} author={m.author} text={full_text[:800]!r}")
+                if not full_text.strip() and not is_bfv_author:
+                    continue
                 card = parse_bfv_card(full_text)
                 if card:
                     f = card["fruit"]
