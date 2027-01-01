@@ -10,8 +10,7 @@ import traceback
 from datetime import timedelta
 
 # ===================== CONFIG =====================
-# On Render, mount a Persistent Disk at /data. Otherwise files sit beside the script.
-DATA_DIR = "/data" if os.path.isdir("/data") else os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.dirname(os.path.abspath(__file__))
 os.makedirs(DATA_DIR, exist_ok=True)
 
 TOKENS_FILE = os.path.join(DATA_DIR, "tokens.json")
@@ -23,7 +22,8 @@ AUTO_VALUES_FILE = os.path.join(DATA_DIR, "auto_values.json")
 EMOJIS_CONFIG_FILE = os.path.join(DATA_DIR, "emojis_config.json")
 AUTOVALUE_CONFIG_FILE = os.path.join(DATA_DIR, "autovalue_config.json")
 
-AUTOVALUE_INTERVAL_SECONDS = 6 * 3600   # was 86400 (24h); now 6h
+AUTOVALUE_INTERVAL_SECONDS = 3600
+DEFAULT_AUTOVALUE_CHANNEL = 1054968695304228955
 
 RE_DURATION = re.compile(r'(\d+)([smh])', re.IGNORECASE)
 RE_DURATION_STRICT = re.compile(r'^(?:\d+[smh])+$', re.IGNORECASE)
@@ -196,13 +196,15 @@ def save_auto_values(data):
         pass
 
 def load_autovalue_config():
-    default = {"channel_id": None, "save_demand": True, "last_sync": 0}
+    default = {"channel_id": DEFAULT_AUTOVALUE_CHANNEL, "save_demand": True, "last_sync": 0}
     try:
         with open(AUTOVALUE_CONFIG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
             for k, v in default.items():
                 if k not in data:
                     data[k] = v
+            if not data.get("channel_id"):
+                data["channel_id"] = DEFAULT_AUTOVALUE_CHANNEL
             return data
     except Exception:
         return default
@@ -1022,7 +1024,7 @@ class SelfBotClient(discord.Client):
                         await self.sync_from_channel()
                     except Exception as e:
                         self.log(f"⚠️ AutoValue loop error: {e}")
-                await asyncio.sleep(300)
+                await asyncio.sleep(60)
         except asyncio.CancelledError:
             return
 
@@ -1208,7 +1210,6 @@ class SelfBotClient(discord.Client):
         sub = parts[1].lower() if len(parts) > 1 else ""
         cfg = load_autovalue_config()
 
-        # Accept: $autovalue <channel_id>  or  $autovalue <#channel>
         if sub and sub not in ("status", "channel", "demand"):
             raw = parts[1]
             cid = None
