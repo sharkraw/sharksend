@@ -248,6 +248,55 @@ def format_value(v):
     except Exception:
         return str(v)
 
+# ===================== BFV PARSERS =====================
+def _norm_fruit_name(name):
+    n = (name or "").strip().lower()
+    n = re.sub(r'\s*\(\d+\s*of\s*\d+\)\s*$', '', n)
+    n = re.sub(r'^permanent\s+', '', n)
+    n = re.sub(r'[^\w\s\-]', '', n)
+    return re.sub(r'\s+', ' ', n).strip()
+
+def parse_bfv_bulletin(full_text):
+    """Parse lines like: • 🧊 frostbound — 12,600,000,000"""
+    out = []
+    for line in (full_text or "").splitlines():
+        m = RE_AV_LINE.match(line)
+        if not m:
+            continue
+        fruit = _norm_fruit_name(m.group(1))
+        val = parse_value_number(m.group(2))
+        if not fruit or val is None:
+            continue
+        icon = ""
+        em = re.match(r'^\s*[•\-*]\s*(<a?:\w+:\d+>|[\U0001F000-\U0001FAFF\u2600-\u27BF])', line)
+        if em:
+            icon = em.group(1)
+        out.append({"fruit": fruit, "value": val, "icon": icon})
+    return out
+
+def parse_bfv_card(full_text):
+    """Parse trend cards: 'Requiem Eagle (1 of 44)' + 'Unstable → Stable' + 'Why it changed: ...'"""
+    if not full_text or not re.search(r'\(\d+\s*of\s*\d+\)', full_text):
+        return None
+    tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\d+\s*of\s*\d+\)', full_text, re.IGNORECASE)
+    if not tm:
+        return None
+    fruit = _norm_fruit_name(tm.group(1))
+    if not fruit or len(fruit) < 2:
+        return None
+    trend_label, demand = "", ""
+    tm_t = re.search(
+        r'(Unstable|Stable|Rising|Lowering|Fluctuating)\s*(?:→|->|=>)\s*(Unstable|Stable|Rising|Lowering|Fluctuating)',
+        full_text, re.IGNORECASE)
+    if tm_t:
+        trend_label = f"{tm_t.group(1).capitalize()} → {tm_t.group(2).capitalize()}"
+        demand = tm_t.group(2).capitalize()
+    reason = ""
+    rm = re.search(r'(?:why\s+it\s+changed|reason)\s*[:\-]\s*(.+)', full_text, re.IGNORECASE)
+    if rm:
+        reason = rm.group(1).strip().splitlines()[0]
+    return {"fruit": fruit, "trend_label": trend_label, "demand": demand, "reason": reason}
+
 def parse_duration(text, strict=False):
     if strict and not RE_DURATION_STRICT.match(text.strip()):
         return 0
@@ -1112,77 +1161,46 @@ class SelfBotClient(discord.Client):
                 if not full_text.strip():
                     continue
 
-                fruit_name = None
-                tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\d+\s*of\s*\d+\)', full_text, re.IGNORECASE)
-                if tm:
-                    fruit_name = tm.group(1).strip().lower()
-                else:
-                    for line in full_text.splitlines():
-                        ln = line.strip()
-                        if not ln:
-                            continue
-                        low = ln.lower()
-                        if any(skip in low for skip in (
-                            "blox fruits values", "value update", "reg demand", "reg trend",
-                            "why it changed", "vote on this", "january", "february", "march",
-                            "april", "may", "june", "july", "august", "september", "october",
-                            "november", "december"
-                        )):
-                            continue
-                        if len(ln) < 60:
-                            fruit_name = ln.lower()
-                            break
-
-                if not fruit_name:
-                    continue
-                fruit_name = re.sub(r'\s*\(.*?\)\s*$', '', fruit_name).strip()
-                fruit_name = re.sub(r'^permanent\s+', '', fruit_name)
-                fruit_name = re.sub(r'[^\w\s\-]', '', fruit_name)
-                fruit_name = re.sub(r'\s+', ' ', fruit_name).strip()
-                if not fruit_name or len(fruit_name) < 2:
+                # --- 1) Trend card format ---
+                card = parse_bfv_card(full_text)
+                if card:
+                    f = card["fruit"]
+                    prev = auto.get(f, {})
+                    prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
+                    auto[f] = {
+                        "value": prev_val,
+                        "icon": prev.get("icon", ""),
+                        "demand": card["demand"] or prev.get("demand", ""),
+                        "trend": int(prev.get("trend", 0)),
+                        "trend_label": card["trend_label"] or prev.get("trend_label", ""),
+                        "reason": card["reason"] or prev.get("reason", ""),
+                        "updated": now,
+                    }
+                    seen_names.add(f)
+                    updated += 1
                     continue
 
-                demand_val = None
-                dm = re.search(r'(\d+)\s*(?:->|→|=>)\s*(\d+)', full_text)
-                if dm:
-                    demand_val = dm.group(2)
-
-                val = None
-                vm = re.search(r'(?:value|price)\s*[:=]\s*\*?\*?([\d.,]+\s*[KMB]?)', full_text, re.IGNORECASE)
-                if vm:
-                    val = parse_value_number(vm.group(1))
-                if val is None:
-                    vm2 = re.search(r'—\s*`?([\d.,]+\s*[KMB]?)`?', full_text)
-                    if vm2:
-                        val = parse_value_number(vm2.group(1))
-                if val is None:
-                    vm3 = re.search(r':\s*\*\*([\d.,]+\s*[KMB]?)\*\*', full_text)
-                    if vm3:
-                        val = parse_value_number(vm3.group(1))
-
-                trend_label = ""
-                tm_trend = re.search(
-                    r'(Unstable|Stable|Rising|Lowering|Fluctuating)\s*[→->]+\s*(Unstable|Stable|Rising|Lowering|Fluctuating)',
-                    full_text, re.IGNORECASE
-                )
-                if tm_trend:
-                    trend_label = f"{tm_trend.group(1)} → {tm_trend.group(2)}"
-
-                prev = auto.get(fruit_name, {})
-                prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
-                new_val = val if val is not None else prev_val
-                trend = int(new_val - prev_val) if prev_val and new_val else 0
-
-                auto[fruit_name] = {
-                    "value": new_val,
-                    "icon": prev.get("icon", ""),
-                    "demand": str(demand_val) if (save_demand and demand_val is not None) else prev.get("demand", ""),
-                    "trend": trend,
-                    "trend_label": trend_label or prev.get("trend_label", ""),
-                    "updated": now,
-                }
-                seen_names.add(fruit_name)
-                updated += 1
+                # --- 2) Bulletin format: • 🧊 frostbound — 12,600,000,000 ---
+                bulk = parse_bfv_bulletin(full_text)
+                if bulk:
+                    for entry in bulk:
+                        f = entry["fruit"]
+                        prev = auto.get(f, {})
+                        new_val = entry["value"]
+                        prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
+                        trend = int(new_val - prev_val) if prev_val and new_val else 0
+                        auto[f] = {
+                            "value": new_val,
+                            "icon": entry["icon"] or prev.get("icon", ""),
+                            "demand": prev.get("demand", ""),
+                            "trend": trend,
+                            "trend_label": prev.get("trend_label", ""),
+                            "reason": prev.get("reason", ""),
+                            "updated": now,
+                        }
+                        seen_names.add(f)
+                        updated += 1
+                    continue
 
         except Exception as e:
             self.log(f"⚠️ AutoValue history error: {e}")
@@ -1698,10 +1716,20 @@ class SelfBotClient(discord.Client):
             await message.channel.send(err_text(self.lang,
                 f"Not found: {', '.join(missing)}", f"Not found: {', '.join(missing)}")); return
         lines = []
+        auto_data = load_auto_values()
         for f, v in found:
+            line = f"• {self.fruit_display(f, v, show_demand=False)}"
+            meta = auto_data.get(f, {})
+            if meta.get("trend_label"):
+                line += f" · Trend: `{meta['trend_label']}`"
+            if meta.get("demand"):
+                line += f" · Demand: `{meta['demand']}`"
+            if meta.get("reason"):
+                line += f" · _{meta['reason']}_"
             src = self.fruit_source_label(f)
-            suffix = f" ({src})" if src else ""
-            lines.append(f"• {self.fruit_display(f, v)}{suffix}")
+            if src:
+                line += f" ({src})"
+            lines.append(line)
         if len(found) > 1:
             lines.append(f"\n**Total:** `{format_value(total)}`")
         if missing:
