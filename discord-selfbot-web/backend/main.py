@@ -55,9 +55,9 @@ def _auto_map():
         out[f] = {
             "icon": i.get("icon", ""),
             "value": i.get("value", 0),
-            "trend": i.get("trend_label", ""),      # Dashboard "Trend" column
+            "trend": i.get("trend_label", ""),       # Trend column
             "trend_label": i.get("trend_label", ""),
-            "demand": i.get("demand", ""),          # Dashboard "Demand" column ("8/10")
+            "demand": i.get("demand", ""),           # Demand column "10/10"
             "reason": i.get("reason", ""),
             "updated": i.get("updated", 0),
         }
@@ -181,11 +181,23 @@ async def api_sync():
     updated = 0; errors = []
     for c in be.manager.clients:
         if not c.is_ready(): continue
-        try: updated += await c.sync_from_channel()
+        try:
+            updated += await c.sync_from_channel()
+            if be.ENABLE_WEB_SYNC:
+                updated += await c.sync_from_website()
         except Exception as e: errors.append(str(e))
     cfg = be.load_autovalue_config(); cfg["last_sync"] = int(time.time()); be.save_autovalue_config(cfg)
     return {"ok": True, "updated": updated, "count": len(be.load_auto_values()),
             "errors": errors, "time": cfg["last_sync"]}
+
+@app.post("/api/sync/website")
+async def api_sync_website():
+    updated = 0
+    for c in be.manager.clients:
+        if not c.is_ready(): continue
+        try: updated += await c.sync_from_website()
+        except Exception as e: raise HTTPException(500, str(e))
+    return {"ok": True, "updated": updated}
 
 @app.get("/api/sync/status")
 def api_sync_status():
