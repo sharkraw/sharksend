@@ -1148,11 +1148,13 @@ class SelfBotClient(discord.Client):
                 f = entry["fruit"]; prev = auto.get(f, {}); nv = entry["value"]
                 pv = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
                 auto[f] = {
-                    "value": nv, "icon": entry["icon"] or prev.get("icon", ""),
+                    "value": nv,
+                    "icon": entry["icon"] or prev.get("icon", ""),
                     "demand": prev.get("demand", ""),
-                    "trend": int(nv - pv) if pv and nv else 0,
+                    "trend": int(nv - pv) if pv and nv else int(prev.get("trend", 0)),
                     "trend_label": prev.get("trend_label", ""),
-                    "reason": prev.get("reason", ""), "updated": now,
+                    "reason": prev.get("reason", ""),
+                    "updated": now,
                 }
             save_auto_values(auto); merge_values()
             cfg["last_sync"] = now; save_autovalue_config(cfg)
@@ -1226,7 +1228,7 @@ class SelfBotClient(discord.Client):
             return
         await self._process_autovalue_text(text)
 
-    async def sync_from_channel_raw(self, channel_id=None, limit=50):
+    async def sync_from_channel_raw(self, channel_id=None, limit=200):
         cfg = load_autovalue_config()
         target_id = channel_id or cfg.get("channel_id")
         if not target_id:
@@ -1251,6 +1253,9 @@ class SelfBotClient(discord.Client):
         except Exception as e:
             self.log(f"⚠️ raw fetch error: {e}")
             return 0
+
+        # Discord returns newest → oldest; reverse so bulletins apply before cards
+        data = list(reversed(data))
 
         def _w(o, out, d=0):
             if d > 14 or o is None: return
@@ -1306,13 +1311,15 @@ class SelfBotClient(discord.Client):
                     f = entry["fruit"]; prev = auto.get(f, {}); nv = entry["value"]
                     pv = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
                     auto[f] = {
-                        "value": nv, "icon": entry["icon"] or prev.get("icon", ""),
+                        "value": nv,
+                        "icon": entry["icon"] or prev.get("icon", ""),
                         "demand": prev.get("demand", ""),
-                        "trend": int(nv - pv) if pv and nv else 0,
+                        "trend": int(nv - pv) if pv and nv else int(prev.get("trend", 0)),
                         "trend_label": prev.get("trend_label", ""),
-                        "reason": prev.get("reason", ""), "updated": now,
+                        "reason": prev.get("reason", ""),
+                        "updated": now,
                     }
-                updated += 1
+                updated += len(bulk)
 
         if updated:
             save_auto_values(auto)
@@ -1322,7 +1329,7 @@ class SelfBotClient(discord.Client):
         self.log(f"✅ AutoValue raw-api synced {updated} fruits from {len(data)} msgs")
         return updated
 
-    async def sync_from_channel(self, channel_id=None, history_limit=50):
+    async def sync_from_channel(self, channel_id=None, history_limit=200):
         return await self.sync_from_channel_raw(channel_id, history_limit)
 
     async def _cmd_autovalue(self, message, parts, cmd_content):
@@ -1813,12 +1820,29 @@ class SelfBotClient(discord.Client):
         if sub == "clear":
             n = len(self.fruit_values); self.fruit_values.clear(); save_values(self.fruit_values)
             await message.channel.send(ok_text(self.lang, f"{n}", f"{n}")); return
+
         total, found, missing = 0, [], []
-        for f in parts[1:]:
-            f = f.lower().strip()
+        for raw_f in parts[1:]:
+            f = raw_f.lower().strip()
+            hit = None
             if f in self.fruit_values:
-                total += self.fruit_values[f]; found.append((f, self.fruit_values[f]))
-            else: missing.append(f)
+                hit = f
+            else:
+                joined = f.replace(" ", "")
+                for k in self.fruit_values:
+                    kn = k.replace(" ", "")
+                    if f in k or k in f or joined == kn or joined in kn or kn in joined:
+                        hit = k; break
+                if hit is None:
+                    toks = f.split()
+                    for k in self.fruit_values:
+                        if all(t in k for t in toks):
+                            hit = k; break
+            if hit:
+                total += self.fruit_values[hit]; found.append((hit, self.fruit_values[hit]))
+            else:
+                missing.append(raw_f)
+
         if not found and missing:
             await message.channel.send(err_text(self.lang,
                 f"Not found: {', '.join(missing)}", f"Not found: {', '.join(missing)}")); return
