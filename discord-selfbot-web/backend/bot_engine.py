@@ -215,76 +215,153 @@ def parse_bfv_bulletin(full_text):
                     "demand": dm.group(0) if dm else "", "trend": tr.group(1).capitalize() if tr else ""})
     return out
 
+TREND_WORDS = r'(?:Overpaid|Underpaid|Unstable|Stable|Rising|Increasing|Lowering|Decreasing|Dropping|Fluctuating)'
+_TREND_NORM = {
+    "increasing": "Rising",
+    "decreasing": "Lowering",
+    "dropping": "Lowering",
+}
+
+def _strip_emojis(s):
+    s = re.sub(r'<a?:\w+:\d+>', ' ', s or '')
+    s = re.sub(r'[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+', ' ', s)
+    return re.sub(r'\s+', ' ', s).strip()
+
+def _norm_trend(t):
+    low = (t or "").strip().lower()
+    return _TREND_NORM.get(low, low.capitalize())
+
+def _extract_trend(text):
+    clean = _strip_emojis(_strip_md(text or ""))
+    # Arrow transition e.g. "Unstable → Stable"
+    tm_t = re.search(
+        rf'({TREND_WORDS})\s*(?:→|->|=>|to)\s*({TREND_WORDS})',
+        clean, re.IGNORECASE)
+    if tm_t:
+        return f"{_norm_trend(tm_t.group(1))} → {_norm_trend(tm_t.group(2))}"
+    # Explicit "Trend: Overpaid" (even across a newline)
+    tm_lbl = re.search(
+        rf'\bTrend\b\s*[:\-–—]?\s*(?:\n\s*)?({TREND_WORDS})\b',
+        clean, re.IGNORECASE)
+    if tm_lbl:
+        return _norm_trend(tm_lbl.group(1))
+    # Fallback: standalone trend word
+    tm_single = re.search(rf'\b({TREND_WORDS})\b', clean, re.IGNORECASE)
+    if tm_single:
+        return _norm_trend(tm_single.group(1))
+    return ""
+
+def _extract_demand(text):
+    clean = _strip_emojis(_strip_md(text or ""))
+    dm = re.search(r'\bDemand\b\s*[:\-–—]?\s*(?:\n\s*)?(\d{1,2})\s*/\s*10\b', clean, re.IGNORECASE)
+    if dm:
+        return f"{dm.group(1)}/10"
+    dm2 = re.search(r'\b(\d{1,2})\s*/\s*10\b', clean)
+    if dm2:
+        return f"{dm2.group(1)}/10"
+    dm3 = re.search(r'\bDemand\b\s*[:\-–—]?\s*(?:\n\s*)?(\d{1,2})\b', clean, re.IGNORECASE)
+    if dm3 and 0 <= int(dm3.group(1)) <= 10:
+        return f"{dm3.group(1)}/10"
+    return ""
+
+def _extract_card_value(lines):
+    # 1. Explicit arrow transition e.g. "60,000,000 → 70,000,000" or "60M -> 70M"
+    joined = "\n".join(lines)
+    am = re.search(
+        r'([\d.,]+[ \t]*[KMBT]?)(?![A-Za-z])[ \t]*(?:→|->|=>)[ \t]*([\d.,]+[ \t]*[KMBT]?)(?![A-Za-z])',
+        joined, re.IGNORECASE)
+    if am:
+        v = parse_value_number(am.group(2))
+        if v is not None and v >= 1000:
+            return v
+    # 2. Labeled value line (prefer regular/trade value, skip price/beli/robux)
+    for ln in lines:
+        low = ln.lower()
+        if any(bad in low for bad in ("beli", "robux", "price", "stock", "cooldown", "chance")):
+            continue
+        lm = re.search(
+            r'\b(?:reg(?:ular)?[ \t]+|physical[ \t]+|trade[ \t]+)?value\b[ \t]*[:\-–—]?[ \t]*\$?[ \t]*([\d.,]+[ \t]*[KMBT]?)(?![A-Za-z])',
+            ln, re.IGNORECASE)
+        if lm:
+            v = parse_value_number(lm.group(1))
+            if v is not None and v >= 1000:
+                return v
+    # 3. Value label on one line, number on the next line
+    for i, ln in enumerate(lines[:-1]):
+        low = ln.lower().strip(" :-–—")
+        if low in ("value", "reg value", "regular value", "physical value", "trade value"):
+            v = parse_value_number(lines[i + 1].lstrip("$ "))
+            if v is not None and v >= 1000:
+                return v
+    # 4. Fallback: first standalone number >= 1000 or with K/M/B/T suffix (ignore small UI numbers)
+    for ln in lines[:12]:
+        low = ln.lower()
+        if any(bad in low for bad in ("beli", "robux", "price", "demand", "/10", "id:", "http")):
+            continue
+        if re.match(r'^\$?[ \t]*[\d.,]+[ \t]*[KMBT]?$', ln.strip(), re.IGNORECASE):
+            has_suffix = bool(re.search(r'[KMBT]$', ln.strip(), re.IGNORECASE))
+            v = parse_value_number(ln.lstrip("$ "))
+            if v is not None and (v >= 1000 or (has_suffix and v > 0)):
+                return v
+    return None
+
 def parse_bfv_card(full_text):
     if not full_text: return None
-    tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\s*\d+\s*of\s*\d+\s*\)', full_text, re.IGNORECASE)
+    clean_full = _strip_emojis(full_text)
+    tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\s*\d+\s*of\s*\d+\s*\)', clean_full, re.IGNORECASE)
     if not tm: return None
     fruit = _norm_fruit_name(tm.group(1))
     if not fruit or len(fruit) < 2: return None
-    trend_label = ""
-    tm_t = re.search(
-        r'(Unstable|Stable|Rising|Lowering|Fluctuating|Overpaid|Underpaid|High|Low)\s*'
-        r'(?:→|->|=>|to)\s*'
-        r'(Unstable|Stable|Rising|Lowering|Fluctuating|Overpaid|Underpaid|High|Low)',
-        full_text, re.IGNORECASE)
-    if tm_t:
-        old_t = tm_t.group(1).capitalize(); new_t = tm_t.group(2).capitalize()
-        trend_label = f"{old_t} → {new_t}"
-    else:
-        tm_single = re.search(r'\b(Stable|Rising|Lowering|Unstable|Fluctuating|Overpaid)\b', full_text, re.IGNORECASE)
-        if tm_single: trend_label = tm_single.group(1).capitalize()
-    demand = ""
-    dm = re.search(r'\b(\d{1,2})\s*/\s*10\b', full_text)
-    if dm: demand = f"{dm.group(1)}/10"
-    else:
-        dm2 = re.search(r'demand\s*[:\-]?\s*(\d{1,2})\b', full_text, re.IGNORECASE)
-        if dm2: demand = f"{dm2.group(1)}/10"
+    lines = [_strip_emojis(_strip_md(ln)).strip().lstrip("#").strip() for ln in full_text.splitlines()]
+    lines = [ln for ln in lines if ln]
+    trend_label = _extract_trend(full_text)
+    demand = _extract_demand(full_text)
+    value = _extract_card_value(lines)
     reason = ""
-    rm = re.search(r'(?:why\s+it\s+changed|reason)\s*[:\-]?\s*(.+)', full_text, re.IGNORECASE)
+    rm = re.search(r'(?:why\s+it\s+changed|reason)\s*[:\-]?\s*(.+)', clean_full, re.IGNORECASE)
     if rm: reason = _strip_md(rm.group(1).strip().splitlines()[0])
-    return {"fruit": fruit, "trend_label": trend_label, "demand": demand, "reason": reason}
+    return {"fruit": fruit, "value": value, "trend_label": trend_label, "demand": demand, "reason": reason}
+
+_VC_SKIP_SUBSTRINGS = (
+    "blox fruits", "value update", "value check", "reg value", "perm value",
+    "physical value", "trade value", "trend", "demand", "category", "listings",
+    "item page", "value list", "gamepass", "skins", "fruits", "calculator",
+    "beli", "robux", "price", "status", "updated", "click here", "powered by",
+    "http://", "https://", "discord.gg",
+)
+_VC_SKIP_EXACT = {
+    "view", "check", "share", "compare", "details", "trade", "value",
+    "stable", "rising", "increasing", "lowering", "decreasing", "dropping",
+    "unstable", "fluctuating", "overpaid", "underpaid", "high", "low", "medium",
+    "yes", "no", "ok", "back", "next", "prev", "close", "info", "help",
+}
 
 def parse_value_check_card(full_text):
-    """Parse #value-check cards even when lines have # headings / markdown."""
+    """Parse #value-check cards cleanly, stripping emojis/markdown and preferring labeled values."""
     if not full_text: return None
-    text = _strip_md(full_text)
     lines = []
-    for ln in text.splitlines():
-        ln = ln.strip().lstrip("#").strip()
+    for raw_ln in full_text.splitlines():
+        ln = _strip_emojis(_strip_md(raw_ln)).strip().lstrip("#").strip()
         if ln: lines.append(ln)
     if not lines: return None
 
     fruit = ""
-    for ln in lines[:6]:
+    for ln in lines[:8]:
         low = ln.lower()
-        if any(skip in low for skip in ("blox fruits", "value update", "reg value", "trend", "demand", "category", "listings", "item page", "value list", "gamepass", "skins", "fruits")):
+        if low in _VC_SKIP_EXACT:
+            continue
+        if any(skip in low for skip in _VC_SKIP_SUBSTRINGS):
             continue
         if re.search(r'^[A-Za-z][A-Za-z0-9\s\-\(\)\'&]+$', ln) and 2 <= len(ln) <= 40:
             fruit = _norm_fruit_name(ln)
             break
     if not fruit: return None
 
-    val = None
-    for ln in lines[:10]:
-        v = parse_value_number(ln)
-        if v is not None and v > 0:
-            val = v; break
-    if val is None: return None
+    val = _extract_card_value(lines)
+    if val is None or val <= 0: return None
 
-    trend = ""
-    tm = re.search(r'\bTrend\s*[:\-]?\s*(Stable|Rising|Lowering|Unstable|Fluctuating|Overpaid|Underpaid)\b', text, re.IGNORECASE)
-    if tm: trend = tm.group(1).capitalize()
-    else:
-        ts = re.search(r'\b(Stable|Rising|Lowering|Unstable|Fluctuating|Overpaid)\b', text, re.IGNORECASE)
-        if ts: trend = ts.group(1).capitalize()
-
-    demand = ""
-    dm = re.search(r'\bDemand\s*[:\-]?\s*(\d{1,2})\s*/\s*10\b', text, re.IGNORECASE)
-    if dm: demand = f"{dm.group(1)}/10"
-    else:
-        dm2 = re.search(r'\b(\d{1,2})\s*/\s*10\b', text)
-        if dm2: demand = f"{dm2.group(1)}/10"
-
+    trend = _extract_trend(full_text)
+    demand = _extract_demand(full_text)
     return {"fruit": fruit, "value": val, "trend_label": trend, "demand": demand}
 
 def parse_duration(text, strict=False):
@@ -782,11 +859,11 @@ class SelfBotClient(discord.Client):
                     if o.strip(): texts.append(o.strip())
                     return
                 if isinstance(o, dict):
-                    for k in ("content", "text", "label", "title", "description", "name", "value", "placeholder"):
+                    for k in ("content", "text", "label", "title", "description", "name", "placeholder"):
                         v = o.get(k)
                         if isinstance(v, str) and v.strip(): texts.append(v.strip())
                     for k, v in o.items():
-                        if k in ("content", "text", "label", "title", "description", "name", "value", "placeholder"): continue
+                        if k in ("content", "text", "label", "title", "description", "name", "placeholder"): continue
                         if isinstance(v, (dict, list)): _w(v, depth + 1)
                     return
                 if isinstance(o, list):
@@ -968,11 +1045,13 @@ class SelfBotClient(discord.Client):
         if card:
             f = resolve_fruit_key(card["fruit"], auto, manual)
             prev = auto.get(f, {})
+            prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
+            new_val = card["value"] if (card.get("value") and card["value"] > 0) else prev_val
             auto[f] = {
-                "value": float(prev.get("value", 0)) if isinstance(prev, dict) else 0,
+                "value": new_val,
                 "icon": prev.get("icon", ""),
                 "demand": card["demand"] or prev.get("demand", ""),
-                "trend": int(prev.get("trend", 0)),
+                "trend": int(new_val - prev_val) if (prev_val and new_val and new_val != prev_val) else int(prev.get("trend", 0)),
                 "trend_label": card["trend_label"] or prev.get("trend_label", ""),
                 "reason": card["reason"] or prev.get("reason", ""),
                 "updated": now,
@@ -1012,11 +1091,11 @@ class SelfBotClient(discord.Client):
                 if o.strip(): parts.append(o.strip())
                 return
             if isinstance(o, dict):
-                for k in ("content", "text", "label", "title", "description", "name", "value", "placeholder"):
+                for k in ("content", "text", "label", "title", "description", "name", "placeholder"):
                     v = o.get(k)
                     if isinstance(v, str) and v.strip(): parts.append(v.strip())
                 for k, v in o.items():
-                    if k in ("content", "text", "label", "title", "description", "name", "value", "placeholder"): continue
+                    if k in ("content", "text", "label", "title", "description", "name", "placeholder"): continue
                     if isinstance(v, (dict, list)): _w(v, d + 1)
                 return
             if isinstance(o, list):
@@ -1086,15 +1165,17 @@ class SelfBotClient(discord.Client):
                 if o.strip(): out.append(o.strip())
                 return
             if isinstance(o, dict):
-                for k in ("content", "text", "label", "title", "description", "name", "value"):
+                for k in ("content", "text", "label", "title", "description", "name"):
                     v = o.get(k)
                     if isinstance(v, str) and v.strip(): out.append(v.strip())
                 for k, v in o.items():
-                    if k in ("content", "text", "label", "title", "description", "name", "value"): continue
+                    if k in ("content", "text", "label", "title", "description", "name"): continue
                     if isinstance(v, (dict, list)): _w(v, out, d + 1)
                 return
             if isinstance(o, list):
                 for i in o: _w(i, out, d + 1)
+        auto = load_auto_values(); manual = load_manual_values()
+        now = int(time.time())
         updated = 0
         for msg in all_msgs:
             texts = []
@@ -1108,19 +1189,19 @@ class SelfBotClient(discord.Client):
             if not full_text.strip(): continue
             card = parse_value_check_card(full_text)
             if card:
-                auto = load_auto_values(); manual = load_manual_values()
                 f = resolve_fruit_key(card["fruit"], auto, manual)
                 prev = auto.get(f, {})
+                pv = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
                 auto[f] = {
                     "value": card["value"], "icon": prev.get("icon", ""),
                     "demand": card["demand"] or prev.get("demand", ""),
-                    "trend": int(card["value"] - float(prev.get("value", 0))) if prev else 0,
+                    "trend": int(card["value"] - pv) if pv else 0,
                     "trend_label": card["trend_label"] or prev.get("trend_label", ""),
-                    "reason": prev.get("reason", ""), "updated": int(time.time()),
+                    "reason": prev.get("reason", ""), "updated": now,
                 }
-                save_auto_values(auto); updated += 1
+                updated += 1
         if updated:
-            merge_values()
+            save_auto_values(auto); merge_values()
             cfg = load_autovalue_config(); cfg["last_sync"] = int(time.time()); save_autovalue_config(cfg)
         self.log(f"✅ value-check synced {updated} fruits from {len(all_msgs)} msgs")
         return updated
@@ -1140,11 +1221,11 @@ class SelfBotClient(discord.Client):
                 if o.strip(): out.append(o.strip())
                 return
             if isinstance(o, dict):
-                for k in ("content", "text", "label", "title", "description", "name", "value"):
+                for k in ("content", "text", "label", "title", "description", "name"):
                     v = o.get(k)
                     if isinstance(v, str) and v.strip(): out.append(v.strip())
                 for k, v in o.items():
-                    if k in ("content", "text", "label", "title", "description", "name", "value"): continue
+                    if k in ("content", "text", "label", "title", "description", "name"): continue
                     if isinstance(v, (dict, list)): _w(v, out, d + 1)
                 return
             if isinstance(o, list):
@@ -1164,11 +1245,13 @@ class SelfBotClient(discord.Client):
             if card:
                 f = resolve_fruit_key(card["fruit"], auto, manual)
                 prev = auto.get(f, {})
+                prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
+                new_val = card["value"] if (card.get("value") and card["value"] > 0) else prev_val
                 auto[f] = {
-                    "value": float(prev.get("value", 0)) if isinstance(prev, dict) else 0,
+                    "value": new_val,
                     "icon": prev.get("icon", ""),
                     "demand": card["demand"] or prev.get("demand", ""),
-                    "trend": int(prev.get("trend", 0)),
+                    "trend": int(new_val - prev_val) if (prev_val and new_val and new_val != prev_val) else int(prev.get("trend", 0)),
                     "trend_label": card["trend_label"] or prev.get("trend_label", ""),
                     "reason": card["reason"] or prev.get("reason", ""),
                     "updated": now,
@@ -1661,8 +1744,10 @@ class SelfBotClient(discord.Client):
                     if _norm_fruit_name(k) == _norm_fruit_name(f): hit = k; break
                 if hit is None:
                     toks = f.split()
-                    for k in lookup:
-                        if all(t in _norm_fruit_name(k) for t in toks): hit = k; break
+                    candidates = [k for k in lookup if all(t in _norm_fruit_name(k) for t in toks)]
+                    if candidates:
+                        candidates.sort(key=lambda k: (0 if lookup[k] > 0 else 1, len(_norm_fruit_name(k))))
+                        hit = candidates[0]
             if hit: total += lookup[hit]; found.append((hit, lookup[hit]))
             else: missing.append(q)
 
