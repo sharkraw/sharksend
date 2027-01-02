@@ -32,12 +32,87 @@ const SKIN_KEYWORDS = [
   "skin", "limited", "frame break", "empyrean", "chromatic", "eclipse",
   "parrot", "doghouse", "vibes", "meme-meme", "rabid", "ravenous",
   "galaxy ", "crimson ", "ember ", "frostbound ", "starlight ", "daydream ",
-  "moonstone ", "sundown ", "snow leopard ", "fiend ", "werewolf",
-  "sadness ", "celestial ", "frustration ", "torment ", "hellfire ",
+  "moonstone ", "sundown ", "snow leopard", "runic fiend", "fiend", "werewolf",
+  "sadness ", "celestial ", "frustration ", "torment ", "hellfire",
   "matrix ", "requiem ", "glacier ", "topaz ", "bluesteel ",
   "dog blade", "lime blade", "red lightning", "green lightning",
-  "yellow lightning", "purple lightning",
+  "yellow lightning", "purple lightning", "super spirit", "arcsteel",
+  "divine portal", "azura bomb", "nuclear bomb", "thermite bomb",
+  "celebration bomb", "rose quartz", "emerald diamond", "ruby diamond",
+  "scarlet ghost",
 ];
+
+function wikiTitleFor(name: string): string {
+  const clean = name
+    .replace(/^permanent\s+/i, "")
+    .replace(/\s*\((east|west|north)\)\s*/i, "")
+    .replace(/\b2x\b/gi, "2x")
+    .trim();
+  const base = clean.replace(/\s*\([^)]*\)\s*/g, "").trim();
+  if (/^dragon$/i.test(base)) return "Dragon";
+  if (/^1 fruit storage$/i.test(base) || /^\+1 fruit storage$/i.test(base)) return "Fruit Storage";
+  return base
+    .split(/\s+/)
+    .map((w) => (w.length > 0 ? w[0].toUpperCase() + w.slice(1) : w))
+    .join(" ");
+}
+
+function ItemIcon({
+  src,
+  fallbackSrc,
+  alt,
+  type,
+}: {
+  src?: string;
+  fallbackSrc?: string;
+  alt: string;
+  type: "physical" | "permanent" | "limited" | "gamepass";
+}) {
+  const cleanSrc =
+    src && /^https?:\/\//i.test(src) && !/gameful\.com\/media\//i.test(src) ? src : "";
+  const [failedPrimary, setFailedPrimary] = useState(false);
+  const [failedFallback, setFailedFallback] = useState(false);
+
+  const activeUrl = !failedPrimary && cleanSrc
+    ? cleanSrc
+    : !failedFallback && fallbackSrc
+      ? fallbackSrc
+      : "";
+
+  useEffect(() => {
+    setFailedPrimary(false);
+  }, [cleanSrc]);
+
+  useEffect(() => {
+    setFailedFallback(false);
+  }, [fallbackSrc]);
+
+  return (
+    <div className="w-9 h-9 rounded-lg bg-black/30 border border-border/60 flex items-center justify-center overflow-hidden pointer-events-none select-none">
+      {activeUrl ? (
+        <img
+          src={activeUrl}
+          alt={alt}
+          draggable={false}
+          referrerPolicy="no-referrer"
+          className="w-8 h-8 object-contain pointer-events-none select-none"
+          onError={() => {
+            if (!failedPrimary && cleanSrc) setFailedPrimary(true);
+            else setFailedFallback(true);
+          }}
+        />
+      ) : type === "permanent" ? (
+        <Gem size={16} className="text-purple-300" />
+      ) : type === "gamepass" ? (
+        <Gamepad2 size={16} className="text-cyan-300" />
+      ) : type === "limited" ? (
+        <Star size={16} className="text-amber-300" />
+      ) : (
+        <Apple size={16} className="text-emerald-300" />
+      )}
+    </div>
+  );
+}
 
 function inferType(name: string, info: ValueItem): "physical" | "permanent" | "limited" | "gamepass" {
   const low = name.toLowerCase().trim();
@@ -138,6 +213,7 @@ export default function Page() {
   const [logs, setLogs] = useState<Record<string, string[]>>({});
   const [syncStatus, setSyncStatus] = useState<any>({});
   const [syncing, setSyncing] = useState(false);
+  const [wikiIcons, setWikiIcons] = useState<Record<string, string>>({});
 
   // Fruit Values filters
   const [search, setSearch] = useState("");
@@ -175,6 +251,49 @@ export default function Page() {
     };
     return () => ws.close();
   }, []);
+
+  useEffect(() => {
+    const names = Object.keys(valuesMap);
+    if (!names.length) return;
+    const titles = Array.from(new Set(names.map(wikiTitleFor))).filter(
+      (t) => t && !wikiIcons[t.toLowerCase()]
+    );
+    if (!titles.length) return;
+    let cancelled = false;
+    (async () => {
+      const next: Record<string, string> = {};
+      for (let i = 0; i < titles.length; i += 40) {
+        const chunk = titles.slice(i, i + 40);
+        try {
+          const url =
+            "https://blox-fruits.fandom.com/api.php?origin=*&action=query&prop=pageimages&pithumbsize=128&redirects=1&format=json&titles=" +
+            encodeURIComponent(chunk.join("|"));
+          const res = await fetch(url);
+          if (!res.ok) continue;
+          const data = await res.json();
+          const pages = data?.query?.pages || {};
+          const redirects: Record<string, string> = {};
+          for (const r of data?.query?.redirects || []) {
+            if (r?.from && r?.to) redirects[r.to.toLowerCase()] = r.from.toLowerCase();
+          }
+          for (const pg of Object.values<any>(pages)) {
+            const src = pg?.thumbnail?.source;
+            const title = (pg?.title || "").toLowerCase();
+            if (src && title) {
+              next[title] = src;
+              if (redirects[title]) next[redirects[title]] = src;
+            }
+          }
+        } catch {}
+      }
+      if (!cancelled && Object.keys(next).length) {
+        setWikiIcons((prev) => ({ ...prev, ...next }));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [valuesMap]);
 
   const addToken = async () => {
     if (!token.trim()) return;
@@ -475,26 +594,12 @@ export default function Page() {
                     filteredEntries.map(({ name, info, type, numericValue }) => (
                       <tr key={name} className="border-t border-border hover:bg-white/[0.02]">
                         <td className="py-2.5 w-12">
-                          <div className="w-9 h-9 rounded-lg bg-black/30 border border-border/60 flex items-center justify-center overflow-hidden pointer-events-none select-none">
-                            {info.icon && /^https?:\/\//i.test(info.icon) ? (
-                              <img
-                                src={info.icon}
-                                alt={name}
-                                loading="lazy"
-                                draggable={false}
-                                className="w-8 h-8 object-contain pointer-events-none select-none"
-                                onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
-                              />
-                            ) : type === "permanent" ? (
-                              <Gem size={16} className="text-purple-300" />
-                            ) : type === "gamepass" ? (
-                              <Gamepad2 size={16} className="text-cyan-300" />
-                            ) : type === "limited" ? (
-                              <Star size={16} className="text-amber-300" />
-                            ) : (
-                              <Apple size={16} className="text-emerald-300" />
-                            )}
-                          </div>
+                          <ItemIcon
+                            src={info.icon}
+                            fallbackSrc={wikiIcons[wikiTitleFor(name).toLowerCase()]}
+                            alt={displayName(name)}
+                            type={type}
+                          />
                         </td>
                         <td className="py-2.5">
                           <div className="capitalize font-medium text-gray-100">{displayName(name)}</div>
