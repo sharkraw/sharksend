@@ -1,26 +1,122 @@
+Here's the complete **`frontend/app/page.tsx`** ready to copy and paste:
+
+```tsx
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Sidebar from "@/components/Sidebar";
 import TokenCard from "@/components/TokenCard";
-import { api } from "@/lib/api";
-import { Plus, Apple, Flame, ScrollText, Activity, Users, Send, Hash, RefreshCw } from "lucide-react";
+import { api, ValueItem } from "@/lib/api";
+import {
+  Plus,
+  Apple,
+  Flame,
+  ScrollText,
+  Activity,
+  Users,
+  Send,
+  Hash,
+  RefreshCw,
+  Search,
+  Gem,
+  Star,
+} from "lucide-react";
+
+type ItemType = "all" | "physical" | "permanent" | "limited";
+type SortMode = "value_desc" | "value_asc" | "name_asc" | "name_desc" | "updated_desc";
+
+function inferType(name: string, info: ValueItem): "physical" | "permanent" | "limited" {
+  const t = (info.type || "").toLowerCase();
+  if (t === "physical" || t === "permanent" || t === "limited") return t;
+  const low = name.toLowerCase();
+  if (low.includes("permanent") || low.startsWith("perm ")) return "permanent";
+  const cat = (info.category || "").toLowerCase();
+  if (cat.includes("skin") || cat.includes("limited") || cat.includes("gamepass")) return "limited";
+  return "physical";
+}
+
+function compactValue(v: number): string {
+  const n = Number(v || 0);
+  if (Math.abs(n) >= 1_000_000_000_000) return `${(n / 1_000_000_000_000).toFixed(2).replace(/\.?0+$/, "")}T`;
+  if (Math.abs(n) >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2).replace(/\.?0+$/, "")}B`;
+  if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+  if (Math.abs(n) >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.?0+$/, "")}K`;
+  return n.toLocaleString();
+}
+
+function formatTrend(info: ValueItem) {
+  const raw = info.trend_label || (typeof info.trend === "string" ? info.trend : "");
+  if (raw && raw.trim()) {
+    const low = raw.toLowerCase();
+    const tail = low.includes("→") ? low.split("→").pop()!.trim() : low;
+    let cls = "bg-white/10 text-gray-200 border-white/15";
+    if (/(overpaid|rising|increasing|hype|hyped)/.test(tail)) {
+      cls = "bg-ok/15 text-ok border-ok/30";
+    } else if (/(declining|lowering|decreasing|dropping|underpaid)/.test(tail)) {
+      cls = "bg-danger/15 text-danger border-danger/30";
+    } else if (/(unstable|fluctuating)/.test(tail)) {
+      cls = "bg-yellow-500/15 text-yellow-300 border-yellow-500/30";
+    } else if (/stable/.test(tail)) {
+      cls = "bg-sky-500/15 text-sky-300 border-sky-500/30";
+    }
+    return (
+      <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${cls}`}>
+        {raw}
+      </span>
+    );
+  }
+  if (typeof info.trend === "number" && info.trend !== 0) {
+    return info.trend > 0 ? (
+      <span className="text-ok text-xs font-medium">▲ +{info.trend.toLocaleString()}</span>
+    ) : (
+      <span className="text-danger text-xs font-medium">▼ {info.trend.toLocaleString()}</span>
+    );
+  }
+  return <span className="text-gray-500">—</span>;
+}
+
+function typeBadge(t: "physical" | "permanent" | "limited") {
+  if (t === "permanent") {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30">
+        <Gem size={10} /> Permanent
+      </span>
+    );
+  }
+  if (t === "limited") {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+        <Star size={10} /> Limited
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+      <Apple size={10} /> Physical
+    </span>
+  );
+}
+
+function displayName(raw: string) {
+  return raw
+    .replace(/\bpermanent\b/i, "Permanent")
+    .replace(/\b2x\b/gi, "2X");
+}
 
 export default function Page() {
   const [tab, setTab] = useState("dashboard");
   const [clients, setClients] = useState<any[]>([]);
-  const [manualValues, setManualValues] = useState<Record<string, any>>({});
-  const [autoValues, setAutoValues] = useState<Record<string, any>>({});
+  const [valuesMap, setValuesMap] = useState<Record<string, ValueItem>>({});
   const [demands, setDemands] = useState<Record<string, string>>({});
-  const [valuesTab, setValuesTab] = useState<"manual" | "auto">("manual");
   const [token, setToken] = useState("");
-  const [fFruit, setFFruit] = useState("");
-  const [fValue, setFValue] = useState("");
-  const [fEmoji, setFEmoji] = useState("");
-  const [fDemand, setFDemand] = useState("");
   const [dFruit, setDFruit] = useState("");
   const [dText, setDText] = useState("");
   const [logs, setLogs] = useState<Record<string, string[]>>({});
   const [syncStatus, setSyncStatus] = useState<any>({});
+  const [syncing, setSyncing] = useState(false);
+
+  const [search, setSearch] = useState("");
+  const [typeFilter, setTypeFilter] = useState<ItemType>("all");
+  const [sortMode, setSortMode] = useState<SortMode>("value_desc");
 
   const BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -28,10 +124,9 @@ export default function Page() {
     try {
       setClients(await api.listClients());
       const vals = await api.getValues();
-      setManualValues(vals.manual || {});
-      setAutoValues(vals.auto || {});
+      setValuesMap(vals.values || vals.auto || {});
       setDemands(await api.getDemands());
-      const st = await fetch(`${BASE}/api/sync/status`).then(r => r.json()).catch(() => ({}));
+      const st = await fetch(`${BASE}/api/sync/status`).then((r) => r.json()).catch(() => ({}));
       setSyncStatus(st);
     } catch (e) {
       console.error(e);
@@ -48,7 +143,9 @@ export default function Page() {
     const wsUrl = BASE.replace(/^http/, "ws") + "/ws/logs";
     const ws = new WebSocket(wsUrl);
     ws.onmessage = (e) => {
-      try { setLogs(JSON.parse(e.data)); } catch {}
+      try {
+        setLogs(JSON.parse(e.data));
+      } catch {}
     };
     return () => ws.close();
   }, []);
@@ -60,30 +157,15 @@ export default function Page() {
     refresh();
   };
 
-  const addManualValue = async () => {
-    if (!fFruit || !fValue) return;
-    await fetch(`${BASE}/api/values/manual`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        fruit: fFruit.toLowerCase(),
-        value: parseFloat(fValue),
-        icon: fEmoji || "",
-        demand: fDemand || "",
-      }),
-    });
-    setFFruit(""); setFValue(""); setFEmoji(""); setFDemand("");
-    refresh();
-  };
-
-  const delManualValue = async (fruit: string) => {
-    await fetch(`${BASE}/api/values/manual/${encodeURIComponent(fruit)}`, { method: "DELETE" });
-    refresh();
-  };
-
   const triggerSync = async () => {
-    await fetch(`${BASE}/api/sync`, { method: "POST" });
-    refresh();
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      await fetch(`${BASE}/api/sync`, { method: "POST" });
+      await refresh();
+    } finally {
+      setSyncing(false);
+    }
   };
 
   const addDemand = async () => {
@@ -93,14 +175,68 @@ export default function Page() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ fruit: dFruit.toLowerCase(), text: dText }),
     });
-    setDFruit(""); setDText("");
+    setDFruit("");
+    setDText("");
     refresh();
   };
 
+  const allEntries = useMemo(() => {
+    return Object.entries(valuesMap).map(([name, info]) => ({
+      name,
+      info,
+      type: inferType(name, info),
+      numericValue: Number(info.value || 0),
+    }));
+  }, [valuesMap]);
+
+  const counts = useMemo(() => {
+    let physical = 0;
+    let permanent = 0;
+    let limited = 0;
+    for (const e of allEntries) {
+      if (e.type === "permanent") permanent++;
+      else if (e.type === "limited") limited++;
+      else physical++;
+    }
+    return { all: allEntries.length, physical, permanent, limited };
+  }, [allEntries]);
+
+  const filteredEntries = useMemo(() => {
+    const q = search
+      .trim()
+      .toLowerCase()
+      .replace(/\bperm\b/g, "permanent")
+      .replace(/\bphys\b/g, "physical");
+
+    const list = allEntries.filter((e) => {
+      if (typeFilter !== "all" && e.type !== typeFilter) return false;
+      if (!q) return true;
+      const n = e.name.toLowerCase();
+      const cat = (e.info.category || "").toLowerCase();
+      const terms = q.split(/\s+/).filter(Boolean);
+      return terms.every((t) => n.includes(t) || cat.includes(t));
+    });
+
+    list.sort((a, b) => {
+      if (sortMode === "value_asc") {
+        const az = a.numericValue > 0 ? 0 : 1;
+        const bz = b.numericValue > 0 ? 0 : 1;
+        if (az !== bz) return az - bz;
+        return a.numericValue - b.numericValue || a.name.localeCompare(b.name);
+      }
+      if (sortMode === "name_asc") return a.name.localeCompare(b.name);
+      if (sortMode === "name_desc") return b.name.localeCompare(a.name);
+      if (sortMode === "updated_desc") {
+        return (b.info.updated || 0) - (a.info.updated || 0) || b.numericValue - a.numericValue;
+      }
+      return b.numericValue - a.numericValue || a.name.localeCompare(b.name);
+    });
+
+    return list;
+  }, [allEntries, search, typeFilter, sortMode]);
+
   const totalActiveSenders = clients.reduce((sum, c) => sum + (c.senders_active || 0), 0);
   const readyClients = clients.filter((c) => c.ready).length;
-  const manualCount = Object.keys(manualValues).length;
-  const autoCount = Object.keys(autoValues).length;
 
   return (
     <div className="flex min-h-screen bg-bg">
@@ -129,12 +265,12 @@ export default function Page() {
                 <div className="text-3xl font-bold mt-2 text-ok">{totalActiveSenders}</div>
               </div>
               <div className="card">
-                <div className="flex items-center gap-2 text-gray-400 text-sm"><Apple size={15} /> Manual Values</div>
-                <div className="text-3xl font-bold mt-2">{manualCount}</div>
+                <div className="flex items-center gap-2 text-gray-400 text-sm"><Apple size={15} /> Physical</div>
+                <div className="text-3xl font-bold mt-2">{counts.physical}</div>
               </div>
               <div className="card">
-                <div className="flex items-center gap-2 text-gray-400 text-sm"><Flame size={15} /> Auto Values</div>
-                <div className="text-3xl font-bold mt-2">{autoCount}</div>
+                <div className="flex items-center gap-2 text-gray-400 text-sm"><Gem size={15} /> Perm / Limited</div>
+                <div className="text-3xl font-bold mt-2">{counts.permanent + counts.limited}</div>
               </div>
             </div>
 
@@ -217,99 +353,129 @@ export default function Page() {
 
         {tab === "values" && (
           <div className="space-y-4">
-            <div className="card flex items-center justify-between">
+            <div className="card flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3 text-sm">
-                <button onClick={triggerSync} className="btn btn-primary flex items-center gap-2">
-                  <RefreshCw size={14} /> Sync Auto Values Now
+                <button
+                  onClick={triggerSync}
+                  disabled={syncing}
+                  className="btn btn-primary flex items-center gap-2 disabled:opacity-60"
+                >
+                  <RefreshCw size={14} className={syncing ? "animate-spin" : ""} />
+                  {syncing ? "Syncing..." : "Sync Values Now"}
                 </button>
                 <span className="text-gray-400 text-xs">
                   {syncStatus.time
-                    ? `Last sync: ${new Date(syncStatus.time * 1000).toLocaleTimeString()} (${syncStatus.count} fruits)`
+                    ? `Last sync: ${new Date(syncStatus.time * 1000).toLocaleTimeString()} (${counts.all} items)`
                     : "Never synced"}
                 </span>
               </div>
-            </div>
-
-            <div className="flex gap-2">
-              <button
-                onClick={() => setValuesTab("manual")}
-                className={`px-4 py-2 rounded-lg text-sm font-medium border ${
-                  valuesTab === "manual"
-                    ? "bg-accent/20 text-accent border-accent"
-                    : "bg-panel border-border text-gray-400 hover:text-gray-200"
-                }`}
-              >
-                📌 Manual Values ({manualCount})
-              </button>
-              <button
-                onClick={() => setValuesTab("auto")}
-                className={`px-4 py-2 rounded-lg text-sm font-medium border ${
-                  valuesTab === "auto"
-                    ? "bg-accent/20 text-accent border-accent"
-                    : "bg-panel border-border text-gray-400 hover:text-gray-200"
-                }`}
-              >
-                ⚡ Automatic Values ({autoCount})
-              </button>
-            </div>
-
-            {valuesTab === "manual" && (
-              <div className="space-y-4">
-                <div className="card flex flex-wrap gap-2">
-                  <input className="input max-w-[100px]" placeholder="Icon" value={fEmoji} onChange={(e) => setFEmoji(e.target.value)} />
-                  <input className="input" placeholder="fruit" value={fFruit} onChange={(e) => setFFruit(e.target.value)} />
-                  <input className="input" placeholder="value" value={fValue} onChange={(e) => setFValue(e.target.value)} />
-                  <input className="input" placeholder="demand" value={fDemand} onChange={(e) => setFDemand(e.target.value)} />
-                  <button className="btn btn-primary" onClick={addManualValue}>+ Add Manual</button>
-                </div>
-                <div className="card">
-                  <table className="w-full text-sm">
-                    <thead className="text-gray-400 text-left">
-                      <tr><th>Icon</th><th>Fruit</th><th>Value</th><th>Demand</th><th /></tr>
-                    </thead>
-                    <tbody>
-                      {Object.entries(manualValues).map(([f, info]: any) => (
-                        <tr key={f} className="border-t border-border">
-                          <td className="py-2 text-lg">{info.icon || "—"}</td>
-                          <td className="capitalize">{f}</td>
-                          <td>{Number(info.value).toLocaleString()}</td>
-                          <td className="text-gray-400">{info.demand || "—"}</td>
-                          <td className="text-right">
-                            <button className="btn btn-ghost" onClick={() => delManualValue(f)}>Remove</button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+              <div className="text-xs text-gray-500">
+                Showing {filteredEntries.length} of {counts.all}
               </div>
-            )}
+            </div>
 
-            {valuesTab === "auto" && (
-              <div className="card">
-                <table className="w-full text-sm">
-                  <thead className="text-gray-400 text-left">
-                    <tr><th>Icon</th><th>Fruit</th><th>Value</th><th>Trend</th><th>Demand</th><th>Updated</th></tr>
-                  </thead>
-                  <tbody>
-                    {Object.entries(autoValues).map(([f, info]: any) => (
-                      <tr key={f} className="border-t border-border">
-                        <td className="py-2 text-lg">{info.icon || "—"}</td>
-                        <td className="capitalize">{f}</td>
-                        <td>{Number(info.value).toLocaleString()}</td>
-                        <td>
-                          {info.trend > 0 ? <span className="text-ok">▲ +{info.trend.toLocaleString()}</span>
-                           : info.trend < 0 ? <span className="text-danger">▼ {info.trend.toLocaleString()}</span>
-                           : <span className="text-gray-500">—</span>}
+            <div className="card space-y-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="relative flex-1 min-w-[220px]">
+                  <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+                  <input
+                    className="input w-full pl-9"
+                    placeholder="Search fruits, perm portal, 2x boss drops..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </div>
+                <select
+                  className="input w-auto min-w-[180px]"
+                  value={sortMode}
+                  onChange={(e) => setSortMode(e.target.value as SortMode)}
+                >
+                  <option value="value_desc">Value: High → Low</option>
+                  <option value="value_asc">Value: Low → High</option>
+                  <option value="name_asc">Name: A → Z</option>
+                  <option value="name_desc">Name: Z → A</option>
+                  <option value="updated_desc">Recently Updated</option>
+                </select>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {(
+                  [
+                    ["all", `All (${counts.all})`],
+                    ["physical", `🍎 Physical (${counts.physical})`],
+                    ["permanent", `💎 Permanent (${counts.permanent})`],
+                    ["limited", `⭐ Limited & Gamepasses (${counts.limited})`],
+                  ] as [ItemType, string][]
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    onClick={() => setTypeFilter(key)}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-medium border transition ${
+                      typeFilter === key
+                        ? "bg-accent/20 text-accent border-accent"
+                        : "bg-panel2 border-border text-gray-400 hover:text-gray-200"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="card overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="text-gray-400 text-left text-xs uppercase tracking-wider">
+                  <tr>
+                    <th className="pb-2">Icon</th>
+                    <th className="pb-2">Item</th>
+                    <th className="pb-2">Type</th>
+                    <th className="pb-2">Value</th>
+                    <th className="pb-2">Trend</th>
+                    <th className="pb-2">Demand</th>
+                    <th className="pb-2">Updated</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredEntries.length === 0 ? (
+                    <tr className="border-t border-border">
+                      <td colSpan={7} className="py-8 text-center text-gray-500">
+                        No matching items found.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredEntries.map(({ name, info, type, numericValue }) => (
+                      <tr key={name} className="border-t border-border hover:bg-white/[0.02]">
+                        <td className="py-2.5 text-lg">{info.icon || "—"}</td>
+                        <td className="py-2.5">
+                          <div className="capitalize font-medium text-gray-100">{displayName(name)}</div>
+                          {info.reason && (
+                            <div className="text-xs text-gray-500 truncate max-w-xs" title={info.reason}>
+                              {info.reason}
+                            </div>
+                          )}
                         </td>
-                        <td className="text-gray-400">{info.demand || "—"}</td>
-                        <td className="text-gray-500 text-xs">{info.updated ? new Date(info.updated * 1000).toLocaleTimeString() : "—"}</td>
+                        <td className="py-2.5">{typeBadge(type)}</td>
+                        <td className="py-2.5 font-mono">
+                          {numericValue > 0 ? (
+                            <div>
+                              <span className="font-semibold text-gray-100">{compactValue(numericValue)}</span>
+                              <div className="text-[11px] text-gray-500">{numericValue.toLocaleString()}</div>
+                            </div>
+                          ) : (
+                            <span className="text-gray-500">0</span>
+                          )}
+                        </td>
+                        <td className="py-2.5">{formatTrend(info)}</td>
+                        <td className="py-2.5 text-gray-300">{info.demand || "—"}</td>
+                        <td className="py-2.5 text-gray-500 text-xs whitespace-nowrap">
+                          {info.updated ? new Date(info.updated * 1000).toLocaleTimeString() : "—"}
+                        </td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
@@ -347,3 +513,5 @@ export default function Page() {
     </div>
   );
 }
+
+```
