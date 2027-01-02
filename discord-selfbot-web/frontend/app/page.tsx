@@ -16,18 +16,38 @@ import {
   Search,
   Gem,
   Star,
+  Gamepad2,
 } from "lucide-react";
 
-type ItemType = "all" | "physical" | "permanent" | "limited";
+type ItemType = "all" | "physical" | "permanent" | "limited" | "gamepass";
 type SortMode = "value_desc" | "value_asc" | "name_asc" | "name_desc" | "updated_desc";
 
-function inferType(name: string, info: ValueItem): "physical" | "permanent" | "limited" {
-  const t = (info.type || "").toLowerCase();
-  if (t === "physical" || t === "permanent" || t === "limited") return t;
-  const low = name.toLowerCase();
-  if (low.includes("permanent") || low.startsWith("perm ")) return "permanent";
+const GAMEPASS_NAMES = new Set([
+  "2x mastery", "2x money", "2x boss drops", "2x boss drop",
+  "fast boats", "dark blade", "fruit notifier",
+  "fruit storage", "+1 fruit storage", "1 fruit storage",
+]);
+
+const SKIN_KEYWORDS = [
+  "skin", "limited", "frame break", "empyrean", "chromatic", "eclipse",
+  "parrot", "doghouse", "vibes", "meme-meme", "rabid", "ravenous",
+  "galaxy ", "crimson ", "ember ", "frostbound ", "starlight ", "daydream ",
+  "moonstone ", "sundown ", "snow leopard ", "fiend ", "werewolf",
+  "sadness ", "celestial ", "frustration ", "torment ", "hellfire ",
+  "matrix ", "requiem ", "glacier ", "topaz ", "bluesteel ",
+  "dog blade", "lime blade", "red lightning", "green lightning",
+  "yellow lightning", "purple lightning",
+];
+
+function inferType(name: string, info: ValueItem): "physical" | "permanent" | "limited" | "gamepass" {
+  const low = name.toLowerCase().trim();
   const cat = (info.category || "").toLowerCase();
-  if (cat.includes("skin") || cat.includes("limited") || cat.includes("gamepass")) return "limited";
+  const reason = (info.reason || "").toLowerCase();
+  if (cat.includes("gamepass") || cat.includes("game pass") || GAMEPASS_NAMES.has(low) || low.startsWith("2x ")) return "gamepass";
+  if (low.includes("permanent") || low.startsWith("perm ")) return "permanent";
+  if (cat.includes("skin") || cat.includes("limited") || reason.includes("skin") || SKIN_KEYWORDS.some((kw) => low.includes(kw))) return "limited";
+  const t = (info.type || "").toLowerCase();
+  if (t === "physical" || t === "permanent" || t === "limited" || t === "gamepass") return t;
   return "physical";
 }
 
@@ -44,6 +64,7 @@ function formatTrend(info: ValueItem) {
   const raw = info.trend_label || (typeof info.trend === "string" ? info.trend : "");
   if (raw && raw.trim()) {
     const low = raw.toLowerCase();
+    // Use the newest state when showing transitions like "Unstable → Rising"
     const tail = low.includes("→") ? low.split("→").pop()!.trim() : low;
     let cls = "bg-white/10 text-gray-200 border-white/15";
     if (/(overpaid|rising|increasing|hype|hyped)/.test(tail)) {
@@ -71,11 +92,18 @@ function formatTrend(info: ValueItem) {
   return <span className="text-gray-500">—</span>;
 }
 
-function typeBadge(t: "physical" | "permanent" | "limited") {
+function typeBadge(t: "physical" | "permanent" | "limited" | "gamepass") {
   if (t === "permanent") {
     return (
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30">
         <Gem size={10} /> Permanent
+      </span>
+    );
+  }
+  if (t === "gamepass") {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+        <Gamepad2 size={10} /> Gamepass
       </span>
     );
   }
@@ -111,6 +139,7 @@ export default function Page() {
   const [syncStatus, setSyncStatus] = useState<any>({});
   const [syncing, setSyncing] = useState(false);
 
+  // Fruit Values filters
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<ItemType>("all");
   const [sortMode, setSortMode] = useState<SortMode>("value_desc");
@@ -190,12 +219,14 @@ export default function Page() {
     let physical = 0;
     let permanent = 0;
     let limited = 0;
+    let gamepass = 0;
     for (const e of allEntries) {
       if (e.type === "permanent") permanent++;
+      else if (e.type === "gamepass") gamepass++;
       else if (e.type === "limited") limited++;
       else physical++;
     }
-    return { all: allEntries.length, physical, permanent, limited };
+    return { all: allEntries.length, physical, permanent, limited, gamepass };
   }, [allEntries]);
 
   const filteredEntries = useMemo(() => {
@@ -401,7 +432,8 @@ export default function Page() {
                     ["all", `All (${counts.all})`],
                     ["physical", `🍎 Physical (${counts.physical})`],
                     ["permanent", `💎 Permanent (${counts.permanent})`],
-                    ["limited", `⭐ Limited & Gamepasses (${counts.limited})`],
+                    ["limited", `⭐ Limiteds (${counts.limited})`],
+                    ["gamepass", `🎮 Gamepasses (${counts.gamepass})`],
                   ] as [ItemType, string][]
                 ).map(([key, label]) => (
                   <button
@@ -442,7 +474,19 @@ export default function Page() {
                   ) : (
                     filteredEntries.map(({ name, info, type, numericValue }) => (
                       <tr key={name} className="border-t border-border hover:bg-white/[0.02]">
-                        <td className="py-2.5 text-lg">{info.icon || "—"}</td>
+                        <td className="py-2.5 w-12">
+                          {info.icon && /^https?:\/\//i.test(info.icon) ? (
+                            <img
+                              src={info.icon}
+                              alt={name}
+                              loading="lazy"
+                              className="w-8 h-8 rounded object-contain bg-black/20"
+                              onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
+                            />
+                          ) : (
+                            <span className="text-lg text-gray-500">{info.icon || "—"}</span>
+                          )}
+                        </td>
                         <td className="py-2.5">
                           <div className="capitalize font-medium text-gray-100">{displayName(name)}</div>
                           {info.reason && (
