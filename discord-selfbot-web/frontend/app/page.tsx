@@ -25,7 +25,7 @@ type SortMode = "value_desc" | "value_asc" | "name_asc" | "name_desc" | "updated
 const GAMEPASS_NAMES = new Set([
   "2x mastery", "2x money", "2x boss drops", "2x boss drop",
   "fast boats", "dark blade", "fruit notifier",
-  "fruit storage", "+1 fruit storage", "1 fruit storage",
+  "fruit storage", "+1 fruit storage", "1 fruit storage", "mythical scrolls", "legendary scrolls",
 ]);
 
 const SKIN_KEYWORDS = [
@@ -475,25 +475,29 @@ export default function Page() {
                     filteredEntries.map(({ name, info, type, numericValue }) => (
                       <tr key={name} className="border-t border-border hover:bg-white/[0.02]">
                         <td className="py-2.5 w-12">
-                          {info.icon && /^https?:\/\//i.test(info.icon) ? (
-                            <img
-                              src={info.icon}
-                              alt={name}
-                              loading="lazy"
-                              className="w-8 h-8 rounded object-contain bg-black/20"
-                              onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
-                            />
-                          ) : (
-                            <span className="text-lg text-gray-500">{info.icon || "—"}</span>
-                          )}
+                          <div className="w-9 h-9 rounded-lg bg-black/30 border border-border/60 flex items-center justify-center overflow-hidden pointer-events-none select-none">
+                            {info.icon && /^https?:\/\//i.test(info.icon) ? (
+                              <img
+                                src={info.icon}
+                                alt={name}
+                                loading="lazy"
+                                draggable={false}
+                                className="w-8 h-8 object-contain pointer-events-none select-none"
+                                onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
+                              />
+                            ) : type === "permanent" ? (
+                              <Gem size={16} className="text-purple-300" />
+                            ) : type === "gamepass" ? (
+                              <Gamepad2 size={16} className="text-cyan-300" />
+                            ) : type === "limited" ? (
+                              <Star size={16} className="text-amber-300" />
+                            ) : (
+                              <Apple size={16} className="text-emerald-300" />
+                            )}
+                          </div>
                         </td>
                         <td className="py-2.5">
                           <div className="capitalize font-medium text-gray-100">{displayName(name)}</div>
-                          {info.reason && (
-                            <div className="text-xs text-gray-500 truncate max-w-xs" title={info.reason}>
-                              {info.reason}
-                            </div>
-                          )}
                         </td>
                         <td className="py-2.5">{typeBadge(type)}</td>
                         <td className="py-2.5 font-mono">
