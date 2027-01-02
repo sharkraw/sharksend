@@ -338,36 +338,104 @@ CATALOG_GAMEPASSES = [
 ]
 
 CATALOG_PHYSICAL_FRUITS = [
-    "Dragon (West)", "Dragon (East)", "Kitsune", "Magnet", "Venom", "Control",
-    "Tiger", "Yeti", "Gas",
-    "Dough", "Lightning", "T-Rex", "Buddha", "Portal", "Spirit", "Gravity",
-    "Mammoth", "Pain", "Shadow", "Blizzard", "Phoenix",
-    "Sound", "Creation", "Love", "Spider", "Magma", "Diamond", "Quake",
-    "Light", "Eagle", "Ghost", "Rubber",
-    "Ice", "Sand", "Dark", "Flame", "Spike", "Smoke", "Bomb", "Spring",
-    "Blade", "Spin", "Rocket",
+    "Rocket",
+    "Spin",
+    "Blade",
+    "Spring",
+    "Bomb",
+    "Smoke",
+    "Spike",
+    "Flame",
+    "Ice",
+    "Sand",
+    "Dark",
+    "Eagle",
+    "Diamond",
+    "Light",
+    "Rubber",
+    "Ghost",
+    "Magma",
+    "Quake",
+    "Buddha",
+    "Love",
+    "Creation",
+    "Spider",
+    "Sound",
+    "Phoenix",
+    "Portal",
+    "Lightning",
+    "Pain",
+    "Blizzard",
+    "Gravity",
+    "Mammoth",
+    "T-Rex",
+    "Dough",
+    "Shadow",
+    "Gas",
+    "Spirit",
+    "Tiger",
+    "Yeti",
+    "Magnet",
+    "Venom",
+    "Kitsune",
+    "Control",
+    "Dragon (East)",
+    "Dragon (West)",
 ]
 
 CATALOG_LIMITEDS = [
-    "Eclipse Dragon", "Rabid Dog Blade", "Doghouse (Frame Break)", "Vibes (Frame Break)",
-    "Galaxy Empyrean (Kitsune)", "Frostbound Dragon (North)", "Empyrean (Kitsune)",
-    "Ember Dragon (West)", "Frosty (Frame Break)", "Ravenous Venom",
-    "Parrot Eagle", "Meme-Meme", "Purple Lightning", "Divine Portal",
-    "Runic Fiend (Yeti)", "Red Lightning", "Dog Blade", "Snow Leopard Tiger",
-    "Fiend (Yeti)", "Werewolf (Tiger)", "Celestial Pain", "Sadness Pain",
-    "Azura Bomb", "Nuclear Bomb", "Starlight Gravity", "Daydream Portal",
-    "Thermite Bomb", "Frustration Pain", "Green Lightning", "Yellow Lightning",
-    "Hellfire (Gas)", "Rose Quartz Diamond", "Emerald Diamond",
-    "Sundown Dark", "Ruby Diamond", "Torment Pain", "Moonstone Ice",
-    "Requiem Eagle", "Glacier Eagle", "Scarlet Ghost", "Celebration Bomb",
-    "Topaz Diamond", "Bluesteel Rocket",
-    "Crimson Empyrean Kitsune", "Super Spirit Pain", "Arcsteel Magnet",
-    "Matrix Eagle", "Lime Blade", "Dragon Token",
+    "Eclipse Dragon",
+    "Rabid Dog Blade",
+    "Frosty (Frame Break)",
+    "Doghouse (Frame Break)",
+    "Frostbound Dragon (North)",
+    "Vibes (Frame Break)",
+    "Galaxy Empyrean (Kitsune)",
+    "Empyrean (Kitsune)",
+    "Ember Dragon (West)",
+    "Parrot Eagle",
+    "Meme-Meme",
+    "Purple Lightning",
+    "Super Spirit Pain",
+    "Arcsteel Magnet",
+    "Ravenous Venom",
+    "Runic Fiend (Yeti)",
+    "Divine Portal",
+    "Red Lightning",
+    "Dog Blade",
+    "Celestial Pain",
+    "Fiend Yeti",
+    "Werewolf",
+    "Sadness Pain",
+    "Azura Bomb",
+    "Nuclear Bomb",
+    "Thermite Bomb",
+    "Frustration Pain",
+    "Matrix Eagle",
+    "Starlight Gravity",
+    "Requiem Eagle",
+    "Green Lightning",
+    "Rose Quartz Diamond",
+    "Emerald Diamond",
+    "Yellow Lightning",
+    "Hellfire Gas",
+    "Ruby Diamond",
+    "Torment Pain",
+    "Glacier Eagle",
+    "Scarlet Ghost",
+    "Celebration Bomb",
+    "Lime Blade",
+    "Topaz Diamond",
+    "Daydream Portal",
+    "Snow Leopard Tiger",
+    "Bluesteel Rocket",
+    "Moonstone Ice",
+    "Sundown Dark",
 ]
 
 _ALIAS_TO_CANONICAL = {
     "parrot": "parrot eagle",
-    "werewolf": "werewolf tiger",
+    "werewolf tiger": "werewolf",
     "runic fiend": "runic fiend yeti",
     "fiend": "fiend yeti",
     "empyrean": "empyrean kitsune",
@@ -384,8 +452,7 @@ def _dedupe_fingerprint(name):
         n = _ALIAS_TO_CANONICAL[n]
     # Remove redundant filler word "hydra" in "ravenous hydra venom"
     toks = [t for t in n.split() if t and t != "hydra"]
-    if "permanent" in toks and "dragon" in toks and ("east" in toks or "west" in toks):
-        return ("dragon", "permanent")
+    # Keep Permanent Dragon (East) and Permanent Dragon (West) separate (43 perms total)
     return tuple(sorted(toks))
 
 def dedupe_auto_values(auto):
@@ -467,12 +534,8 @@ def seed_catalog(auto=None):
         _ensure(name, "gamepass", "Gamepass")
     for name in CATALOG_PHYSICAL_FRUITS:
         _ensure(name, "physical", "Fruit")
-    # Permanent fruits (42 fruits + Permanent Dragon Token = 43)
-    _ensure("Permanent Dragon", "permanent", "Permanent")
-    _ensure("Permanent Dragon Token", "permanent", "Permanent")
+    # Permanent fruits (all 43 matching Physical Fruits)
     for name in CATALOG_PHYSICAL_FRUITS:
-        if "dragon" in name.lower():
-            continue
         _ensure(f"Permanent {name}", "permanent", "Permanent")
     for name in CATALOG_LIMITEDS:
         _ensure(name, "limited", "Skins")
@@ -535,7 +598,11 @@ def _extract_category_and_type(full_text, fruit_name=""):
     clean = "\n".join(clean_lines)
     low = clean.lower()
     low_lines = [ln.lower() for ln in clean_lines]
-    fname_low = (fruit_name or "").lower().strip()
+    fname_low = _norm_fruit_name(fruit_name or "")
+    fp = _dedupe_fingerprint(fname_low)
+    phys_fps = {_dedupe_fingerprint(x) for x in CATALOG_PHYSICAL_FRUITS}
+    lim_fps = {_dedupe_fingerprint(x) for x in CATALOG_LIMITEDS}
+    gp_fps = {_dedupe_fingerprint(x) for x in CATALOG_GAMEPASSES}
     category = ""
     cm = re.search(r'\bCategory\b[ \t]*[:\-–—]?[ \t]*([A-Za-z][A-Za-z0-9 &/\-]{1,25})', clean, re.IGNORECASE)
     if cm:
@@ -545,12 +612,16 @@ def _extract_category_and_type(full_text, fruit_name=""):
     has_perm_label = ("perm value" in low or "permanent value" in low)
     has_perm_line = any(ln == "permanent" for ln in low_lines)
     if ("gamepass" in cat_low or "game pass" in cat_low or cat_low == "pass"
-            or fname_low in _GAMEPASS_NAMES or fname_low.startswith("2x ")):
+            or fname_low in _GAMEPASS_NAMES or fp in gp_fps or fname_low.startswith("2x ")):
         item_type = "gamepass"
     elif ("permanent" in fname_low or "blox fruits · permanent" in low
             or "blox fruits • permanent" in low or "permanent" in cat_low
             or has_perm_line or (has_perm_label and not has_reg)):
         item_type = "permanent"
+    elif fp in lim_fps:
+        item_type = "limited"
+    elif fp in phys_fps:
+        item_type = "physical"
     elif ("blox fruits · limited" in low or "blox fruits • limited" in low
             or "skins" in cat_low or "skin" in cat_low or "limited" in cat_low
             or any(kw in fname_low for kw in _SKIN_KEYWORDS)):
@@ -569,8 +640,7 @@ def _canonical_key(fruit_name, item_type):
     if item_type == "permanent":
         if "permanent" not in base.split():
             base = f"permanent {base}".strip()
-        if "dragon" in base.split() and ("east" in base.split() or "west" in base.split()):
-            return "permanent dragon"
+        pass
     return base
 
 def parse_bfv_card(full_text):
@@ -2018,10 +2088,13 @@ class SelfBotClient(discord.Client):
             n = len(self.fruit_values); self.fruit_values.clear(); save_values(self.fruit_values)
             await message.channel.send(ok_text(self.lang, f"{n}", f"{n}")); return
 
-        auto_data = load_auto_values()
+        auto_data = dedupe_auto_values(load_auto_values())
         lookup = dict(self.fruit_values)
         for k, v in auto_data.items():
-            if k not in lookup and isinstance(v, dict): lookup[k] = float(v.get("value", 0))
+            if isinstance(v, dict):
+                av = float(v.get("value", 0) or 0)
+                if k not in lookup or av > 0:
+                    lookup[k] = av
 
         raw_queries = [q.strip() for q in raw.split(",") if q.strip()]
         if len(raw_queries) == 1:
