@@ -116,18 +116,13 @@ def load_autovalue_config():
 def save_autovalue_config(d): save_json(AUTOVALUE_CONFIG_FILE, d)
 
 def merge_values():
-    auto = load_auto_values(); manual = load_manual_values()
+    auto = load_auto_values()
     values, demands, sources = {}, {}, {}
     for fruit, info in auto.items():
         if isinstance(info, dict):
             values[fruit] = float(info.get("value", 0))
             demands[fruit] = str(info.get("demand", ""))
             sources[fruit] = "auto"
-    for fruit, info in manual.items():
-        if isinstance(info, dict):
-            values[fruit] = float(info.get("value", 0))
-            demands[fruit] = str(info.get("demand", ""))
-            sources[fruit] = "manual"
     save_values(values); save_demands(demands)
     return values, demands, sources
 
@@ -164,9 +159,11 @@ def _strip_md(s):
 def _norm_fruit_name(name):
     n = _strip_md(name).lower()
     n = re.sub(r'\s*\(\d+\s*of\s*\d+\)\s*$', '', n)
-    n = re.sub(r'\(permanent\)', ' permanent', n)
-    n = re.sub(r'\(physical\)', ' physical', n)
+    n = re.sub(r'\(perm(?:anent)?\)', ' permanent', n)
+    n = re.sub(r'\(phys(?:ical)?\)', ' physical', n)
     n = re.sub(r'\(regular\)', ' regular', n)
+    n = re.sub(r'\bperm\b', 'permanent', n)
+    n = re.sub(r'\bphys\b', 'physical', n)
     n = re.sub(r'\(north\)', ' north', n)
     n = re.sub(r'\(west\)', ' west', n)
     n = re.sub(r'\(east\)', ' east', n)
@@ -215,7 +212,7 @@ def parse_bfv_bulletin(full_text):
                     "demand": dm.group(0) if dm else "", "trend": tr.group(1).capitalize() if tr else ""})
     return out
 
-TREND_WORDS = r'(?:Overpaid|Underpaid|Unstable|Stable|Rising|Increasing|Lowering|Decreasing|Dropping|Fluctuating)'
+TREND_WORDS = r'(?:Overpaid|Underpaid|Unstable|Stable|Rising|Increasing|Declining|Lowering|Decreasing|Dropping|Fluctuating|Hype|Hyped)'
 _TREND_NORM = {
     "increasing": "Rising",
     "decreasing": "Lowering",
@@ -305,6 +302,36 @@ def _extract_card_value(lines):
                 return v
     return None
 
+def _extract_category_and_type(full_text, fruit_name=""):
+    clean_lines = [_strip_emojis(_strip_md(ln)) for ln in (full_text or "").splitlines()]
+    clean = "\n".join(ln for ln in clean_lines if ln)
+    low = clean.lower()
+    fname_low = (fruit_name or "").lower()
+    category = ""
+    cm = re.search(r'\bCategory\b[ \t]*[:\-–—]?[ \t]*([A-Za-z][A-Za-z0-9 &/\-]{1,25})', clean, re.IGNORECASE)
+    if cm:
+        category = cm.group(1).strip()
+    cat_low = category.lower()
+    if ("permanent" in fname_low or "perm value" in low or "blox fruits · permanent" in low
+            or "blox fruits • permanent" in low or "permanent" in cat_low):
+        item_type = "permanent"
+    elif ("limited" in low or "skins" in cat_low or "skin" in cat_low
+            or "limited" in cat_low or "gamepass" in cat_low):
+        item_type = "limited"
+    else:
+        item_type = "physical"
+    if not category:
+        if item_type == "permanent": category = "Permanent"
+        elif item_type == "limited": category = "Limited"
+        else: category = "Fruit"
+    return item_type, category
+
+def _canonical_key(fruit_name, item_type):
+    base = _norm_fruit_name(fruit_name)
+    if item_type == "permanent" and "permanent" not in base.split():
+        return f"permanent {base}".strip()
+    return base
+
 def parse_bfv_card(full_text):
     if not full_text: return None
     clean_full = _strip_emojis(full_text)
@@ -320,7 +347,9 @@ def parse_bfv_card(full_text):
     reason = ""
     rm = re.search(r'(?:why\s+it\s+changed|reason)\s*[:\-]?\s*(.+)', clean_full, re.IGNORECASE)
     if rm: reason = _strip_md(rm.group(1).strip().splitlines()[0])
-    return {"fruit": fruit, "value": value, "trend_label": trend_label, "demand": demand, "reason": reason}
+    item_type, category = _extract_category_and_type(full_text, fruit)
+    fruit = _canonical_key(fruit, item_type)
+    return {"fruit": fruit, "value": value, "trend_label": trend_label, "demand": demand, "reason": reason, "type": item_type, "category": category}
 
 _VC_SKIP_SUBSTRINGS = (
     "blox fruits", "value update", "value check", "reg value", "perm value",
@@ -362,7 +391,9 @@ def parse_value_check_card(full_text):
 
     trend = _extract_trend(full_text)
     demand = _extract_demand(full_text)
-    return {"fruit": fruit, "value": val, "trend_label": trend, "demand": demand}
+    item_type, category = _extract_category_and_type(full_text, fruit)
+    fruit = _canonical_key(fruit, item_type)
+    return {"fruit": fruit, "value": val, "trend_label": trend, "demand": demand, "type": item_type, "category": category}
 
 def parse_duration(text, strict=False):
     if strict and not RE_DURATION_STRICT.match(text.strip()): return 0
@@ -1031,7 +1062,7 @@ class SelfBotClient(discord.Client):
             "demand": card["demand"] or prev.get("demand", ""),
             "trend": int(card["value"] - float(prev.get("value", 0))) if prev else 0,
             "trend_label": card["trend_label"] or prev.get("trend_label", ""),
-            "reason": prev.get("reason", ""), "updated": now,
+            "reason": prev.get("reason", ""), "type": card.get("type", prev.get("type", "physical")), "category": card.get("category", prev.get("category", "")), "updated": now,
         }
         save_auto_values(auto); merge_values()
         cfg["last_sync"] = now; save_autovalue_config(cfg)
@@ -1054,6 +1085,8 @@ class SelfBotClient(discord.Client):
                 "trend": int(new_val - prev_val) if (prev_val and new_val and new_val != prev_val) else int(prev.get("trend", 0)),
                 "trend_label": card["trend_label"] or prev.get("trend_label", ""),
                 "reason": card["reason"] or prev.get("reason", ""),
+                "type": card.get("type", prev.get("type", "physical")),
+                "category": card.get("category", prev.get("category", "")),
                 "updated": now,
             }
             save_auto_values(auto); merge_values()
@@ -1197,7 +1230,7 @@ class SelfBotClient(discord.Client):
                     "demand": card["demand"] or prev.get("demand", ""),
                     "trend": int(card["value"] - pv) if pv else 0,
                     "trend_label": card["trend_label"] or prev.get("trend_label", ""),
-                    "reason": prev.get("reason", ""), "updated": now,
+                    "reason": prev.get("reason", ""), "type": card.get("type", prev.get("type", "physical")), "category": card.get("category", prev.get("category", "")), "updated": now,
                 }
                 updated += 1
         if updated:
@@ -1708,8 +1741,14 @@ class SelfBotClient(discord.Client):
         sub = raw.split(maxsplit=1)[0].lower()
         if sub == "list":
             if not self.fruit_values: await message.channel.send(info_text(self.lang, "Empty", "Empty")); return
-            entries = [self.fruit_display(f, v) for f, v in sorted(self.fruit_values.items())]
-            await self._send_compact_list(message.channel, "Fruit Values", entries, message.author); return
+            auto_meta = load_auto_values()
+            sorted_items = sorted(self.fruit_values.items(), key=lambda kv: (-float(kv[1] or 0), kv[0]))
+            entries = []
+            for f, v in sorted_items:
+                t = (auto_meta.get(f, {}) or {}).get("type", "permanent" if "permanent" in f else "physical")
+                badge = "💎" if t == "permanent" else ("⭐" if t == "limited" else "🍎")
+                entries.append(f"{badge} {self.fruit_display(f, v)}")
+            await self._send_compact_list(message.channel, "Fruit Values (High → Low)", entries, message.author); return
         if sub == "remove":
             bits = raw.split(maxsplit=1)
             if len(bits) < 2:
@@ -1737,14 +1776,22 @@ class SelfBotClient(discord.Client):
 
         total, found, missing = 0, [], []
         for q in raw_queries:
-            f = q.lower().strip(); hit = None
+            f = _norm_fruit_name(q); hit = None
+            want_perm = "permanent" in f.split()
             if f in lookup: hit = f
             else:
                 for k in lookup:
-                    if _norm_fruit_name(k) == _norm_fruit_name(f): hit = k; break
+                    if _norm_fruit_name(k) == f: hit = k; break
                 if hit is None:
                     toks = f.split()
-                    candidates = [k for k in lookup if all(t in _norm_fruit_name(k) for t in toks)]
+                    candidates = []
+                    for k in lookup:
+                        nk = _norm_fruit_name(k)
+                        is_perm_k = ("permanent" in nk.split()) or ((auto_data.get(k, {}) or {}).get("type") == "permanent")
+                        if want_perm != is_perm_k:
+                            continue
+                        if all(t in nk for t in toks):
+                            candidates.append(k)
                     if candidates:
                         candidates.sort(key=lambda k: (0 if lookup[k] > 0 else 1, len(_norm_fruit_name(k))))
                         hit = candidates[0]
