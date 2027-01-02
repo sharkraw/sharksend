@@ -264,6 +264,13 @@ def _extract_demand(text):
 def _extract_card_value(lines):
     # 1. Explicit arrow transition e.g. "60,000,000 → 70,000,000" or "60M -> 70M"
     joined = "\n".join(lines)
+    rm_reg = re.search(
+        r'\b(?:reg(?:ular)?|physical|trade)[ \t]+value\b[ \t]*[:\-–—]?[ \t]*\$?[ \t]*[\d.,]+[ \t]*[KMBT]?[ \t]*(?:→|->|=>)[ \t]*([\d.,]+[ \t]*[KMBT]?)(?![A-Za-z])',
+        joined, re.IGNORECASE)
+    if rm_reg:
+        v = parse_value_number(rm_reg.group(1))
+        if v is not None and v >= 1000:
+            return v
     am = re.search(
         r'([\d.,]+[ \t]*[KMBT]?)(?![A-Za-z])[ \t]*(?:→|->|=>)[ \t]*([\d.,]+[ \t]*[KMBT]?)(?![A-Za-z])',
         joined, re.IGNORECASE)
@@ -312,8 +319,11 @@ def _extract_category_and_type(full_text, fruit_name=""):
     if cm:
         category = cm.group(1).strip()
     cat_low = category.lower()
-    if ("permanent" in fname_low or "perm value" in low or "blox fruits · permanent" in low
-            or "blox fruits • permanent" in low or "permanent" in cat_low):
+    has_reg = ("reg value" in low or "regular value" in low)
+    has_perm_label = ("perm value" in low or "permanent value" in low)
+    if ("permanent" in fname_low or "blox fruits · permanent" in low
+            or "blox fruits • permanent" in low or "permanent" in cat_low
+            or (has_perm_label and not has_reg)):
         item_type = "permanent"
     elif ("limited" in low or "skins" in cat_low or "skin" in cat_low
             or "limited" in cat_low or "gamepass" in cat_low):
@@ -328,14 +338,17 @@ def _extract_category_and_type(full_text, fruit_name=""):
 
 def _canonical_key(fruit_name, item_type):
     base = _norm_fruit_name(fruit_name)
-    if item_type == "permanent" and "permanent" not in base.split():
-        return f"permanent {base}".strip()
+    if item_type == "permanent":
+        if "permanent" not in base.split():
+            base = f"permanent {base}".strip()
+        if "dragon" in base.split() and ("east" in base.split() or "west" in base.split()):
+            return "permanent dragon"
     return base
 
 def parse_bfv_card(full_text):
     if not full_text: return None
     clean_full = _strip_emojis(full_text)
-    tm = re.search(r'([A-Za-z][A-Za-z0-9\s\-\(\)\']+?)\s*\(\s*\d+\s*of\s*\d+\s*\)', clean_full, re.IGNORECASE)
+    tm = re.search(r'([A-Za-z0-9][A-Za-z0-9\s\-\(\)\']+?)\s*\(\s*\d+\s*of\s*\d+\s*\)', clean_full, re.IGNORECASE)
     if not tm: return None
     fruit = _norm_fruit_name(tm.group(1))
     if not fruit or len(fruit) < 2: return None
@@ -346,7 +359,10 @@ def parse_bfv_card(full_text):
     value = _extract_card_value(lines)
     reason = ""
     rm = re.search(r'(?:why\s+it\s+changed|reason)\s*[:\-]?\s*(.+)', clean_full, re.IGNORECASE)
-    if rm: reason = _strip_md(rm.group(1).strip().splitlines()[0])
+    if rm:
+        r_raw = rm.group(1).strip().splitlines()[0]
+        r_raw = re.split(r'\s*-#\s*|\s*Vote on this change|\s+[A-Za-z0-9\s\-\(\)]+\(\d+\s*of\s*\d+\)', r_raw, flags=re.IGNORECASE)[0]
+        reason = _strip_md(r_raw).strip(" >·-")
     item_type, category = _extract_category_and_type(full_text, fruit)
     fruit = _canonical_key(fruit, item_type)
     return {"fruit": fruit, "value": value, "trend_label": trend_label, "demand": demand, "reason": reason, "type": item_type, "category": category}
@@ -381,7 +397,7 @@ def parse_value_check_card(full_text):
             continue
         if any(skip in low for skip in _VC_SKIP_SUBSTRINGS):
             continue
-        if re.search(r'^[A-Za-z][A-Za-z0-9\s\-\(\)\'&]+$', ln) and 2 <= len(ln) <= 40:
+        if re.search(r'^[A-Za-z0-9][A-Za-z0-9\s\-\(\)\'&]+$', ln) and not re.match(r'^\d+(?:[.,]\d+)?\s*[KMBT]?$', ln, re.IGNORECASE) and 2 <= len(ln) <= 40:
             fruit = _norm_fruit_name(ln)
             break
     if not fruit: return None
