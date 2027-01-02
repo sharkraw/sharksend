@@ -362,7 +362,7 @@ CATALOG_LIMITEDS = [
     "Requiem Eagle", "Glacier Eagle", "Scarlet Ghost", "Celebration Bomb",
     "Topaz Diamond", "Bluesteel Rocket",
     "Crimson Empyrean Kitsune", "Super Spirit Pain", "Arcsteel Magnet",
-    "Matrix Eagle", "Lime Blade",
+    "Matrix Eagle", "Lime Blade", "Dragon Token",
 ]
 
 _ALIAS_TO_CANONICAL = {
@@ -467,8 +467,9 @@ def seed_catalog(auto=None):
         _ensure(name, "gamepass", "Gamepass")
     for name in CATALOG_PHYSICAL_FRUITS:
         _ensure(name, "physical", "Fruit")
-    # Permanent fruits (Dragon West + East collapse to single Permanent Dragon)
+    # Permanent fruits (42 fruits + Permanent Dragon Token = 43)
     _ensure("Permanent Dragon", "permanent", "Permanent")
+    _ensure("Permanent Dragon Token", "permanent", "Permanent")
     for name in CATALOG_PHYSICAL_FRUITS:
         if "dragon" in name.lower():
             continue
@@ -2032,15 +2033,17 @@ class SelfBotClient(discord.Client):
         for q in raw_queries:
             f = _norm_fruit_name(q); hit = None
             want_perm = "permanent" in f.split()
+            q_fp = _dedupe_fingerprint(f)
             if f in lookup: hit = f
             else:
                 for k in lookup:
-                    if _norm_fruit_name(k) == f: hit = k; break
+                    if _norm_fruit_name(k) == f or _dedupe_fingerprint(k) == q_fp:
+                        hit = k; break
                 if hit is None:
-                    toks = f.split()
+                    toks = [t for t in f.replace("(", " ").replace(")", " ").split() if t]
                     candidates = []
                     for k in lookup:
-                        nk = _norm_fruit_name(k)
+                        nk = _norm_fruit_name(k).replace("(", " ").replace(")", " ")
                         is_perm_k = ("permanent" in nk.split()) or ((auto_data.get(k, {}) or {}).get("type") == "permanent")
                         if want_perm != is_perm_k:
                             continue
@@ -2060,10 +2063,6 @@ class SelfBotClient(discord.Client):
             parts_line = [f"• {self.fruit_label(f)} — `{format_value(v)}`"]
             if meta.get("trend_label"): parts_line.append(f"Trend: `{meta['trend_label']}`")
             if meta.get("demand"): parts_line.append(f"Demand: `{meta['demand']}`")
-            reason = _strip_md(meta.get("reason", ""))
-            if reason: parts_line.append(f"_{reason}_")
-            src = self.fruit_source_label(f)
-            if src: parts_line.append(f"({src})")
             lines.append(" · ".join(parts_line))
         if len(found) > 1: lines.append(f"\n**Total:** `{format_value(total)}`")
         if missing: lines.append(f"\nNot found: {', '.join(missing)}")
