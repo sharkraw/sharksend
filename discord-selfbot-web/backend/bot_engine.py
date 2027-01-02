@@ -22,6 +22,7 @@ RE_VALUE_LINE = re.compile(r'^(\S+)\s+([+\-=]?\s*[\d.,]+\s*[kmb]?)\s*(.*)$', re.
 RE_QUOTED = re.compile(r'"([^"]*)"|(\S+)')
 RE_DICE = re.compile(r'^(\d*)d(\d+)$', re.IGNORECASE)
 RE_CUSTOM_EMOJI = re.compile(r'^<a?:(\w+):(\d+)>$')
+RE_EMOJI_SHORTCODE = re.compile(r'(?<!<)(?<!<a):([a-zA-Z0-9_~]+):(?!\d+>)')
 
 PERMANENT_HTTP_CODES = {50006, 50035, 200000}
 POLL_EMOJI = ["1️⃣","2️⃣","3️⃣","4️⃣","5️⃣","6️⃣","7️⃣","8️⃣","9️⃣","🔟"]
@@ -500,6 +501,7 @@ class SelfBotClient(discord.Client):
         self.main_token, self.full_access_tokens = load_full_access()
         self.main_token = self.main_token.strip()
         self._logs = []; self._autovalue_task = None
+        self._guild_emoji_cache = {}
 
     def log(self, msg):
         ist = time.gmtime(time.time() + 19800)
@@ -528,6 +530,57 @@ class SelfBotClient(discord.Client):
         if src == "manual": return "📌 Manual"
         if src == "auto": return "⚡ Auto"
         return ""
+
+    def _build_emoji_map(self, guild=None):
+        emoji_map = {}
+        pools = []
+        if guild is not None:
+            pools.append(getattr(guild, "emojis", None) or [])
+            cached = self._guild_emoji_cache.get(guild.id)
+            if cached:
+                pools.append(cached)
+        pools.append(getattr(self, "emojis", None) or [])
+        for pool in pools:
+            for e in pool:
+                name = getattr(e, "name", None)
+                if not name:
+                    continue
+                key = name.lower()
+                if key not in emoji_map:
+                    emoji_map[key] = str(e)
+        # Fallback: check fruit emoji config if it holds a valid custom emoji markup
+        for fruit_name, raw_emoji in (EMOJIS_CONFIG.get("fruit") or {}).items():
+            if not isinstance(raw_emoji, str):
+                continue
+            key = fruit_name.lower()
+            if key not in emoji_map and RE_CUSTOM_EMOJI.match(raw_emoji.strip()):
+                emoji_map[key] = raw_emoji.strip()
+        return emoji_map
+
+    def resolve_emojis(self, text, guild=None):
+        if not text or ":" not in text:
+            return text
+        emoji_map = self._build_emoji_map(guild)
+        if not emoji_map:
+            return text
+        return RE_EMOJI_SHORTCODE.sub(
+            lambda m: emoji_map.get(m.group(1).lower(), m.group(0)),
+            text,
+        )
+
+    async def resolve_emojis_async(self, text, guild=None):
+        resolved = self.resolve_emojis(text, guild)
+        if not resolved or guild is None or not RE_EMOJI_SHORTCODE.search(resolved):
+            return resolved
+        # Fetch target guild emojis once if any shortcode is still unresolved
+        if guild.id not in self._guild_emoji_cache:
+            try:
+                fetched = await guild.fetch_emojis()
+                self._guild_emoji_cache[guild.id] = list(fetched)
+            except Exception as e:
+                self.log(f"⚠️ fetch_emojis failed for guild {guild.id}: {e}")
+                self._guild_emoji_cache[guild.id] = []
+        return self.resolve_emojis(resolved, guild)
 
     def is_full_access(self):
         if not self.main_token: return False
@@ -660,8 +713,9 @@ class SelfBotClient(discord.Client):
             while not self._shutting_down and self.active:
                 if self._sender_gen.get(channel.id, 0) != gen: return
                 try:
-                    if file_path and os.path.exists(file_path): await channel.send(text or "", file=discord.File(file_path))
-                    else: await channel.send(text or "")
+                    send_text = await self.resolve_emojis_async(text or "", getattr(channel, "guild", None)) if text else ""
+                    if file_path and os.path.exists(file_path): await channel.send(send_text, file=discord.File(file_path))
+                    else: await channel.send(send_text)
                 except discord.NotFound as e:
                     if getattr(e, "code", None) == 10008: self.log(f"♻️ Sender {channel.id} 10008 retry")
                     else: self.log(f"⚠️ Sender {channel.id} NotFound {e.code}: {e}")
@@ -1902,10 +1956,11 @@ class SelfBotClient(discord.Client):
         if target_ch.id in self.auto_senders:
             self._cancel_sender(target_ch.id)
             if target_ch.id in self.sender_order: self.sender_order.remove(target_ch.id)
-        self._start_sender(target_ch, total, text, self.jitter_seconds, local_file); self.save_senders()
+        resolved_text = await self.resolve_emojis_async(text, getattr(target_ch, "guild", None))
+        self._start_sender(target_ch, total, resolved_text, self.jitter_seconds, local_file); self.save_senders()
         await message.channel.send(_truncate(
             f"**Started**\n• Channel: {getattr(target_ch, 'mention', f'<#{target_ch.id}>')}\n"
-            f"• Interval: `{time_str}`\n• Message: `{text[:100]}`"))
+            f"• Interval: `{time_str}`\n• Message: `{resolved_text[:100]}`"))
 
     async def _cmd_multiadd(self, message, parts, cmd_content):
         raw = cmd_content[len("multiadd"):].lstrip()
@@ -1928,7 +1983,7 @@ class SelfBotClient(discord.Client):
         if not targets:
             await message.channel.send(err_text(self.lang, "No valid `<delay> <channel_id>` lines found", "No valid `<delay> <channel_id>` lines found")); return
         base_file = await self._download_attachment(message) if message.attachments else None
-        results = []; started = 0
+        results = []; started = 0; preview_text = text
         for delay_str, cid in targets:
             ch = self.get_channel(cid)
             if not ch:
@@ -1948,7 +2003,9 @@ class SelfBotClient(discord.Client):
                 try: shutil.copy(base_file, file_copy)
                 except Exception: file_copy = base_file
             try:
-                self._start_sender(ch, total, text, self.jitter_seconds, file_copy)
+                resolved_text = await self.resolve_emojis_async(text, getattr(ch, "guild", None))
+                preview_text = resolved_text
+                self._start_sender(ch, total, resolved_text, self.jitter_seconds, file_copy)
                 started += 1; results.append(f"{getattr(ch, 'mention', f'<#{cid}>')} `{delay_str}`")
             except Exception as e: results.append(f"`{cid}` → {str(e)[:40]}")
         if base_file and os.path.exists(base_file):
@@ -1956,7 +2013,7 @@ class SelfBotClient(discord.Client):
             except Exception: pass
         self.save_senders()
         await message.channel.send(_truncate(
-            f"**{started}/{len(targets)}** senders started\n• Message: `{text[:100]}`\n" + "\n".join(results[:15])))
+            f"**{started}/{len(targets)}** senders started\n• Message: `{preview_text[:100]}`\n" + "\n".join(results[:15])))
 
     async def _cmd_alist(self, message, parts, _):
         live, seen = [], set()
