@@ -116,7 +116,7 @@ def load_autovalue_config():
 def save_autovalue_config(d): save_json(AUTOVALUE_CONFIG_FILE, d)
 
 def merge_values():
-    auto = load_auto_values()
+    auto = seed_catalog(load_auto_values())
     values, demands, sources = {}, {}, {}
     for fruit, info in auto.items():
         if isinstance(info, dict):
@@ -177,6 +177,10 @@ def resolve_fruit_key(name, auto, manual=None):
     n = _norm_fruit_name(name)
     if not n: return name
     if n in auto: return n
+    fp = _dedupe_fingerprint(n)
+    for k in auto:
+        if _dedupe_fingerprint(k) == fp:
+            return k
     if manual and n in manual: return n
     for k in auto:
         if _norm_fruit_name(k) == n: return k
@@ -320,11 +324,142 @@ _SKIN_KEYWORDS = (
     "yellow lightning", "purple lightning",
 )
 
+# ===================== MASTER CATALOG (PRE-SEEDED) =====================
+CATALOG_GAMEPASSES = [
+    "Fruit Notifier", "Mythical Scrolls", "Dark Blade", "Legendary Scrolls",
+    "2x Mastery", "2x Money", "+1 Fruit Storage", "2x Boss Drops", "Fast Boats",
+]
+
+CATALOG_PHYSICAL_FRUITS = [
+    "Dragon (West)", "Dragon (East)", "Kitsune", "Magnet", "Venom", "Control",
+    "Tiger", "Yeti", "Gas",
+    "Dough", "Lightning", "T-Rex", "Buddha", "Portal", "Spirit", "Gravity",
+    "Mammoth", "Pain", "Shadow", "Blizzard", "Phoenix",
+    "Sound", "Creation", "Love", "Spider", "Magma", "Diamond", "Quake",
+    "Light", "Eagle", "Ghost", "Rubber",
+    "Ice", "Sand", "Dark", "Flame", "Spike", "Smoke", "Bomb", "Spring",
+    "Blade", "Spin", "Rocket",
+]
+
+CATALOG_LIMITEDS = [
+    "Eclipse Dragon", "Rabid Dog Blade", "Doghouse (Frame Break)", "Vibes (Frame Break)",
+    "Galaxy Empyrean (Kitsune)", "Frostbound Dragon (North)", "Empyrean (Kitsune)",
+    "Ember Dragon (West)", "Frosty (Frame Break)", "Ravenous Venom",
+    "Parrot Eagle", "Meme-Meme", "Purple Lightning", "Divine Portal",
+    "Runic Fiend (Yeti)", "Red Lightning", "Dog Blade", "Snow Leopard Tiger",
+    "Fiend (Yeti)", "Werewolf (Tiger)", "Celestial Pain", "Sadness Pain",
+    "Azura Bomb", "Nuclear Bomb", "Starlight Gravity", "Daydream Portal",
+    "Thermite Bomb", "Frustration Pain", "Green Lightning", "Yellow Lightning",
+    "Hellfire (Gas)", "Rose Quartz Diamond", "Emerald Diamond",
+    "Sundown Dark", "Ruby Diamond", "Torment Pain", "Moonstone Ice",
+    "Requiem Eagle", "Glacier Eagle", "Scarlet Ghost", "Celebration Bomb",
+    "Topaz Diamond", "Bluesteel Rocket",
+]
+
+# Known alias word-sets -> canonical display key (dedupes parenthetical & reordered names)
+def _dedupe_fingerprint(name):
+    n = _norm_fruit_name(name)
+    n = n.replace("(", " ").replace(")", " ")
+    # Remove redundant filler word "hydra" in "ravenous hydra venom"
+    toks = [t for t in n.split() if t and t != "hydra"]
+    if "permanent" in toks and "dragon" in toks and ("east" in toks or "west" in toks):
+        return ("dragon", "permanent")
+    return tuple(sorted(toks))
+
+def dedupe_auto_values(auto):
+    """Merge duplicate entries that share the same normalized word-set (e.g. 'Galaxy Empyrean (Kitsune)' vs 'Galaxy Empyrean Kitsune')."""
+    if not isinstance(auto, dict):
+        return {}
+    buckets = {}
+    for k, v in auto.items():
+        if not isinstance(v, dict):
+            continue
+        fp = _dedupe_fingerprint(k)
+        val = float(v.get("value", 0) or 0)
+        ts = int(v.get("updated", 0) or 0)
+        has_icon = 1 if (isinstance(v.get("icon"), str) and v["icon"].startswith("http")) else 0
+        existing = buckets.get(fp)
+        if existing is None:
+            buckets[fp] = (k, dict(v))
+        else:
+            ek, ev = existing
+            eval_num = float(ev.get("value", 0) or 0)
+            ets = int(ev.get("updated", 0) or 0)
+            # Prefer non-zero value, then newer timestamp, then canonical display key
+            pick_new = False
+            if val > 0 and eval_num <= 0:
+                pick_new = True
+            elif val > 0 and eval_num > 0 and ts > ets:
+                pick_new = True
+            elif val == eval_num and ts > ets:
+                pick_new = True
+            winner_k, winner_v = (k, dict(v)) if pick_new else (ek, dict(ev))
+            loser_v = ev if pick_new else v
+            # Preserve best non-empty metadata across merged duplicates
+            if not winner_v.get("trend_label") and loser_v.get("trend_label"):
+                winner_v["trend_label"] = loser_v["trend_label"]
+            if not winner_v.get("demand") and loser_v.get("demand"):
+                winner_v["demand"] = loser_v["demand"]
+            if (not str(winner_v.get("icon", "")).startswith("http")) and str(loser_v.get("icon", "")).startswith("http"):
+                winner_v["icon"] = loser_v["icon"]
+            if not winner_v.get("reason") and loser_v.get("reason"):
+                winner_v["reason"] = loser_v["reason"]
+            buckets[fp] = (winner_k, winner_v)
+    return {k: v for k, v in buckets.values()}
+
+def seed_catalog(auto=None):
+    """Ensure every Gamepass (9), Physical Fruit (43), Permanent Fruit (42), and known Limited/Skin exists."""
+    data = dedupe_auto_values(auto if auto is not None else load_auto_values())
+    existing_fps = {_dedupe_fingerprint(k): k for k in data}
+    changed = False
+
+    def _ensure(display_name, item_type, category):
+        nonlocal changed
+        key = _canonical_key(display_name, item_type)
+        fp = _dedupe_fingerprint(key)
+        if fp in existing_fps:
+            ek = existing_fps[fp]
+            if data[ek].get("type") != item_type:
+                data[ek]["type"] = item_type
+                data[ek]["category"] = category
+                changed = True
+            return
+        data[key] = {
+            "value": 0,
+            "icon": "",
+            "demand": "",
+            "trend": 0,
+            "trend_label": "",
+            "reason": "",
+            "type": item_type,
+            "category": category,
+            "updated": 0,
+        }
+        existing_fps[fp] = key
+        changed = True
+
+    for name in CATALOG_GAMEPASSES:
+        _ensure(name, "gamepass", "Gamepass")
+    for name in CATALOG_PHYSICAL_FRUITS:
+        _ensure(name, "physical", "Fruit")
+    # Permanent fruits (Dragon West + East collapse to single Permanent Dragon)
+    _ensure("Permanent Dragon", "permanent", "Permanent")
+    for name in CATALOG_PHYSICAL_FRUITS:
+        if "dragon" in name.lower():
+            continue
+        _ensure(f"Permanent {name}", "permanent", "Permanent")
+    for name in CATALOG_LIMITEDS:
+        _ensure(name, "limited", "Skins")
+
+    if changed or auto is None:
+        save_auto_values(data)
+    return data
+
 _GAMEPASS_NAMES = {
     "2x mastery", "2x money", "2x boss drops", "2x boss drop",
     "fast boats", "dark blade", "fruit notifier",
     "fruit storage", "+1 fruit storage", "1 fruit storage",
-    "mythical scroll", "legendary scroll",
+    "mythical scroll", "mythical scrolls", "legendary scroll", "legendary scrolls",
 }
 
 def _extract_icon_url(obj):
@@ -1320,7 +1455,7 @@ class SelfBotClient(discord.Client):
                 }
                 updated += 1
         if updated:
-            save_auto_values(auto); merge_values()
+            save_auto_values(seed_catalog(auto)); merge_values()
             cfg = load_autovalue_config(); cfg["last_sync"] = int(time.time()); save_autovalue_config(cfg)
         self.log(f"✅ value-check synced {updated} fruits from {len(all_msgs)} msgs")
         return updated
@@ -1394,7 +1529,7 @@ class SelfBotClient(discord.Client):
                     }
                 updated += len(bulk)
         if updated:
-            save_auto_values(auto); merge_values()
+            save_auto_values(seed_catalog(auto)); merge_values()
             cfg["last_sync"] = now; save_autovalue_config(cfg)
         self.log(f"✅ AutoValue raw-api synced {updated} fruits from {len(all_msgs)} msgs")
         return updated
@@ -1468,7 +1603,7 @@ class SelfBotClient(discord.Client):
                             if updated: break
                 except Exception: continue
         if updated:
-            save_auto_values(auto); merge_values()
+            save_auto_values(seed_catalog(auto)); merge_values()
             cfg = load_autovalue_config(); cfg["last_sync"] = now; save_autovalue_config(cfg)
         self.log(f"✅ Website synced {updated} fruits")
         return updated
