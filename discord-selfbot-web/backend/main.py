@@ -39,45 +39,61 @@ def _clients_list():
         })
     return out
 
-def _manual_map():
-    manual = be.load_manual_values()
-    return {f: {"icon": i.get("icon", ""), "value": i.get("value", 0), "demand": i.get("demand", "")}
-            for f, i in manual.items() if isinstance(i, dict)}
+def _infer_type(name: str, info: dict) -> str:
+    t = (info.get("type") or "").strip().lower()
+    if t in ("physical", "permanent", "limited"):
+        return t
+    low = (name or "").lower()
+    if "permanent" in low or low.startswith("perm "):
+        return "permanent"
+    cat = (info.get("category") or "").lower()
+    if "skin" in cat or "limited" in cat or "gamepass" in cat:
+        return "limited"
+    return "physical"
 
-def _auto_map():
+def _values_map(q: str = "", item_type: str = "all", sort: str = "value_desc"):
     auto = be.load_auto_values()
-    return {f: {
-        "icon": i.get("icon", ""),
-        "value": i.get("value", 0),
-        "trend": i.get("trend_label", ""),
-        "trend_label": i.get("trend_label", ""),
-        "demand": i.get("demand", ""),
-        "reason": i.get("reason", ""),
-        "updated": i.get("updated", 0),
-    } for f, i in auto.items() if isinstance(i, dict)}
+    qn = be._norm_fruit_name(q) if q else ""
+    tf = (item_type or "all").strip().lower()
+    rows = []
+    for f, i in auto.items():
+        if not isinstance(i, dict):
+            continue
+        t = _infer_type(f, i)
+        if tf in ("physical", "permanent", "limited") and t != tf:
+            continue
+        if qn and qn not in be._norm_fruit_name(f) and qn not in f.lower():
+            continue
+        trend_lbl = i.get("trend_label") or i.get("trend") or ""
+        if isinstance(trend_lbl, (int, float)):
+            trend_lbl = ""
+        rows.append((f, {
+            "icon": i.get("icon", ""),
+            "value": float(i.get("value", 0) or 0),
+            "trend": trend_lbl,
+            "trend_label": trend_lbl,
+            "demand": i.get("demand", ""),
+            "reason": i.get("reason", ""),
+            "type": t,
+            "category": i.get("category", "") or t.capitalize(),
+            "updated": i.get("updated", 0),
+        }))
+    if sort == "value_asc":
+        rows.sort(key=lambda kv: (0 if kv[1]["value"] > 0 else 1, kv[1]["value"], kv[0]))
+    elif sort == "name_asc":
+        rows.sort(key=lambda kv: kv[0])
+    elif sort == "name_desc":
+        rows.sort(key=lambda kv: kv[0], reverse=True)
+    elif sort == "updated_desc":
+        rows.sort(key=lambda kv: (-int(kv[1]["updated"] or 0), -kv[1]["value"], kv[0]))
+    else:  # default: value_desc
+        rows.sort(key=lambda kv: (-kv[1]["value"], kv[0]))
+    return {k: v for k, v in rows}
 
 @app.get("/api/values")
-def api_values(): return {"manual": _manual_map(), "auto": _auto_map()}
-
-@app.post("/api/values/manual")
-async def api_values_manual_add(request: Request):
-    data = await request.json()
-    fruit = (data.get("fruit") or "").strip().lower()
-    if not fruit: raise HTTPException(400, "fruit required")
-    try: value = float(data.get("value", 0))
-    except Exception: value = 0
-    manual = be.load_manual_values()
-    manual[fruit] = {"value": value,
-                     "icon": data.get("icon", "") or manual.get(fruit, {}).get("icon", ""),
-                     "demand": data.get("demand", "") or manual.get(fruit, {}).get("demand", "")}
-    be.save_manual_values(manual); be.merge_values()
-    return {"ok": True, "fruit": fruit}
-
-@app.delete("/api/values/manual/{fruit}")
-def api_values_manual_del(fruit: str):
-    manual = be.load_manual_values(); manual.pop(fruit.lower(), None)
-    be.save_manual_values(manual); be.merge_values()
-    return {"ok": True}
+def api_values(q: str = "", type: str = "all", sort: str = "value_desc"):
+    vals = _values_map(q=q, item_type=type, sort=sort)
+    return {"values": vals, "auto": vals, "manual": {}}
 
 @app.get("/api/demands")
 def api_demands():
@@ -148,7 +164,7 @@ def api_clients_delete(index: int):
 def api_status():
     return {"clients": _clients_list(), "count": len(be.manager.clients),
             "active_senders": sum(sum(1 for t in c.auto_senders.values() if not t.done()) for c in be.manager.clients),
-            "auto_values": len(be.load_auto_values()), "manual_values": len(be.load_manual_values())}
+            "values": len(be.load_auto_values()), "auto_values": len(be.load_auto_values()), "manual_values": 0}
 
 @app.get("/api/logs")
 def api_logs():
