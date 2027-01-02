@@ -39,16 +39,37 @@ def _clients_list():
         })
     return out
 
+_SKIN_KEYWORDS = (
+    "skin", "limited", "frame break", "empyrean", "chromatic", "eclipse",
+    "parrot", "doghouse", "vibes", "meme-meme", "rabid", "ravenous",
+    "galaxy ", "crimson ", "ember ", "frostbound ", "starlight ", "daydream ",
+    "moonstone ", "sundown ", "snow leopard ", "fiend ", "werewolf",
+    "sadness ", "celestial ", "frustration ", "torment ", "hellfire ",
+    "matrix ", "requiem ", "glacier ", "topaz ", "bluesteel ",
+    "dog blade", "lime blade", "red lightning", "green lightning",
+    "yellow lightning", "purple lightning",
+)
+
+_GAMEPASS_SET = {
+    "2x mastery", "2x money", "2x boss drops", "2x boss drop",
+    "fast boats", "dark blade", "fruit notifier",
+    "fruit storage", "+1 fruit storage", "1 fruit storage",
+}
+
 def _infer_type(name: str, info: dict) -> str:
-    t = (info.get("type") or "").strip().lower()
-    if t in ("physical", "permanent", "limited"):
-        return t
-    low = (name or "").lower()
+    low = (name or "").lower().strip()
+    cat = (info.get("category") or "").lower()
+    reason = (info.get("reason") or "").lower()
+    if "gamepass" in cat or "game pass" in cat or low in _GAMEPASS_SET or low.startswith("2x "):
+        return "gamepass"
     if "permanent" in low or low.startswith("perm "):
         return "permanent"
-    cat = (info.get("category") or "").lower()
-    if "skin" in cat or "limited" in cat or "gamepass" in cat:
+    if ("skin" in cat or "limited" in cat or "skin" in reason
+            or any(kw in low for kw in _SKIN_KEYWORDS)):
         return "limited"
+    t = (info.get("type") or "").strip().lower()
+    if t in ("physical", "permanent", "limited", "gamepass"):
+        return t
     return "physical"
 
 def _values_map(q: str = "", item_type: str = "all", sort: str = "value_desc"):
@@ -60,7 +81,7 @@ def _values_map(q: str = "", item_type: str = "all", sort: str = "value_desc"):
         if not isinstance(i, dict):
             continue
         t = _infer_type(f, i)
-        if tf in ("physical", "permanent", "limited") and t != tf:
+        if tf in ("physical", "permanent", "limited", "gamepass") and t != tf:
             continue
         if qn and qn not in be._norm_fruit_name(f) and qn not in f.lower():
             continue
