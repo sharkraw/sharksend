@@ -43,11 +43,14 @@ _SKIN_KEYWORDS = (
     "skin", "limited", "frame break", "empyrean", "chromatic", "eclipse",
     "parrot", "doghouse", "vibes", "meme-meme", "rabid", "ravenous",
     "galaxy ", "crimson ", "ember ", "frostbound ", "starlight ", "daydream ",
-    "moonstone ", "sundown ", "snow leopard ", "fiend ", "werewolf",
-    "sadness ", "celestial ", "frustration ", "torment ", "hellfire ",
+    "moonstone ", "sundown ", "snow leopard", "runic fiend", "fiend", "werewolf",
+    "sadness ", "celestial ", "frustration ", "torment ", "hellfire",
     "matrix ", "requiem ", "glacier ", "topaz ", "bluesteel ",
     "dog blade", "lime blade", "red lightning", "green lightning",
-    "yellow lightning", "purple lightning",
+    "yellow lightning", "purple lightning", "super spirit", "arcsteel",
+    "divine portal", "azura bomb", "nuclear bomb", "thermite bomb",
+    "celebration bomb", "rose quartz", "emerald diamond", "ruby diamond",
+    "scarlet ghost",
 )
 
 _GAMEPASS_SET = {
@@ -89,7 +92,7 @@ def _values_map(q: str = "", item_type: str = "all", sort: str = "value_desc"):
         if isinstance(trend_lbl, (int, float)):
             trend_lbl = ""
         rows.append((f, {
-            "icon": i.get("icon", ""),
+            "icon": "" if "gameful.com/media/" in str(i.get("icon", "")).lower() else i.get("icon", ""),
             "value": float(i.get("value", 0) or 0),
             "trend": trend_lbl,
             "trend_label": trend_lbl,
