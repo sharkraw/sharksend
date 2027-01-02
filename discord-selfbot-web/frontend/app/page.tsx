@@ -43,13 +43,16 @@ const SKIN_KEYWORDS = [
 ];
 
 function wikiTitleFor(name: string): string {
+  const low = name.toLowerCase().trim();
+  if (/dragon\s*\(?east\)?/.test(low)) return "Dragon";
+  if (/dragon\s*\(?west\)?/.test(low)) return "Dragon";
+  if (/^permanent\s+dragon\s+token$/.test(low) || /^dragon\s+token$/.test(low)) return "Dragon Token";
   const clean = name
     .replace(/^permanent\s+/i, "")
     .replace(/\s*\((east|west|north)\)\s*/i, "")
     .replace(/\b2x\b/gi, "2x")
     .trim();
   const base = clean.replace(/\s*\([^)]*\)\s*/g, "").trim();
-  if (/^dragon$/i.test(base)) return "Dragon";
   if (/^1 fruit storage$/i.test(base) || /^\+1 fruit storage$/i.test(base)) return "Fruit Storage";
   return base
     .split(/\s+/)
@@ -283,6 +286,24 @@ export default function Page() {
               next[title] = src;
               if (redirects[title]) next[redirects[title]] = src;
             }
+          }
+        } catch {}
+      }
+      // Second pass: fetch via generator=search for any missing titles (handles disambiguations like Dragon)
+      const missing = titles.filter((t) => !next[t.toLowerCase()] && !wikiIcons[t.toLowerCase()]);
+      for (const title of missing.slice(0, 30)) {
+        try {
+          const sUrl =
+            "https://blox-fruits.fandom.com/api.php?origin=*&action=query&generator=search&gsrsearch=" +
+            encodeURIComponent(title === "Dragon" ? "Dragon Fruit Blox Fruits" : title) +
+            "&gsrlimit=3&prop=pageimages&pithumbsize=128&format=json";
+          const sRes = await fetch(sUrl);
+          if (!sRes.ok) continue;
+          const sData = await sRes.json();
+          const sPages = Object.values<any>(sData?.query?.pages || {});
+          const withImg = sPages.find((p) => p?.thumbnail?.source);
+          if (withImg?.thumbnail?.source) {
+            next[title.toLowerCase()] = withImg.thumbnail.source;
           }
         } catch {}
       }
@@ -526,7 +547,8 @@ export default function Page() {
                 <div className="relative flex-1 min-w-[220px]">
                   <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
                   <input
-                    className="input w-full pl-9"
+                    className="input w-full !pl-10"
+                    style={{ paddingLeft: "2.5rem" }}
                     placeholder="Search fruits, perm portal, 2x boss drops..."
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
@@ -537,10 +559,10 @@ export default function Page() {
                   value={sortMode}
                   onChange={(e) => setSortMode(e.target.value as SortMode)}
                 >
-                  <option value="value_desc">Value: High → Low</option>
-                  <option value="value_asc">Value: Low → High</option>
-                  <option value="name_asc">Name: A → Z</option>
-                  <option value="name_desc">Name: Z → A</option>
+                  <option value="value_desc">Value: High to Low</option>
+                  <option value="value_asc">Value: Low to High</option>
+                  <option value="name_asc">Name: A to Z</option>
+                  <option value="name_desc">Name: Z to A</option>
                   <option value="updated_desc">Recently Updated</option>
                 </select>
               </div>
