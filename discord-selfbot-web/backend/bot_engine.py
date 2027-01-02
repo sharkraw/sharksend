@@ -275,13 +275,17 @@ def _extract_card_value(lines):
         v = parse_value_number(rm_reg.group(1))
         if v is not None and v >= 1000:
             return v
-    am = re.search(
-        r'([\d.,]+[ \t]*[KMBT]?)(?![A-Za-z])[ \t]*(?:→|->|=>)[ \t]*([\d.,]+[ \t]*[KMBT]?)(?![A-Za-z])',
-        joined, re.IGNORECASE)
-    if am:
-        v = parse_value_number(am.group(2))
-        if v is not None and v >= 1000:
-            return v
+    for ln in lines:
+        low_ln = ln.lower()
+        if any(bad in low_ln for bad in ("history", "perm value", "permanent value", "beli", "robux", "price")):
+            continue
+        am = re.search(
+            r'([\d.,]+[ \t]*[KMBT]?)(?![A-Za-z])[ \t]*(?:→|->|=>)[ \t]*([\d.,]+[ \t]*[KMBT]?)(?![A-Za-z])',
+            ln, re.IGNORECASE)
+        if am:
+            v = parse_value_number(am.group(2))
+            if v is not None and v >= 1000:
+                return v
     # 2. Labeled value line (prefer regular/trade value, skip price/beli/robux)
     for ln in lines:
         low = ln.lower()
@@ -302,9 +306,9 @@ def _extract_card_value(lines):
             if v is not None and v >= 1000:
                 return v
     # 4. Fallback: first standalone number >= 1000 or with K/M/B/T suffix (ignore small UI numbers)
-    for ln in lines[:12]:
+    for ln in lines[:25]:
         low = ln.lower()
-        if any(bad in low for bad in ("beli", "robux", "price", "demand", "/10", "id:", "http")):
+        if any(bad in low for bad in ("beli", "robux", "price", "demand", "/10", "id:", "http", "history", "over ")):
             continue
         if re.match(r'^\$?[ \t]*[\d.,]+[ \t]*[KMBT]?$', ln.strip(), re.IGNORECASE):
             has_suffix = bool(re.search(r'[KMBT]$', ln.strip(), re.IGNORECASE))
@@ -317,11 +321,14 @@ _SKIN_KEYWORDS = (
     "skin", "limited", "frame break", "empyrean", "chromatic", "eclipse",
     "parrot", "doghouse", "vibes", "meme-meme", "rabid", "ravenous",
     "galaxy ", "crimson ", "ember ", "frostbound ", "starlight ", "daydream ",
-    "moonstone ", "sundown ", "snow leopard ", "fiend ", "werewolf",
-    "sadness ", "celestial ", "frustration ", "torment ", "hellfire ",
+    "moonstone ", "sundown ", "snow leopard", "runic fiend", "fiend", "werewolf",
+    "sadness ", "celestial ", "frustration ", "torment ", "hellfire",
     "matrix ", "requiem ", "glacier ", "topaz ", "bluesteel ",
     "dog blade", "lime blade", "red lightning", "green lightning",
-    "yellow lightning", "purple lightning",
+    "yellow lightning", "purple lightning", "super spirit", "arcsteel",
+    "divine portal", "azura bomb", "nuclear bomb", "thermite bomb",
+    "celebration bomb", "rose quartz", "emerald diamond", "ruby diamond",
+    "scarlet ghost",
 )
 
 # ===================== MASTER CATALOG (PRE-SEEDED) =====================
@@ -354,12 +361,27 @@ CATALOG_LIMITEDS = [
     "Sundown Dark", "Ruby Diamond", "Torment Pain", "Moonstone Ice",
     "Requiem Eagle", "Glacier Eagle", "Scarlet Ghost", "Celebration Bomb",
     "Topaz Diamond", "Bluesteel Rocket",
+    "Crimson Empyrean Kitsune", "Super Spirit Pain", "Arcsteel Magnet",
+    "Matrix Eagle", "Lime Blade",
 ]
+
+_ALIAS_TO_CANONICAL = {
+    "parrot": "parrot eagle",
+    "werewolf": "werewolf tiger",
+    "runic fiend": "runic fiend yeti",
+    "fiend": "fiend yeti",
+    "empyrean": "empyrean kitsune",
+    "galaxy empyrean": "galaxy empyrean kitsune",
+    "hellfire": "hellfire gas",
+}
 
 # Known alias word-sets -> canonical display key (dedupes parenthetical & reordered names)
 def _dedupe_fingerprint(name):
     n = _norm_fruit_name(name)
     n = n.replace("(", " ").replace(")", " ")
+    n = " ".join(n.split())
+    if n in _ALIAS_TO_CANONICAL:
+        n = _ALIAS_TO_CANONICAL[n]
     # Remove redundant filler word "hydra" in "ravenous hydra venom"
     toks = [t for t in n.split() if t and t != "hydra"]
     if "permanent" in toks and "dragon" in toks and ("east" in toks or "west" in toks):
@@ -377,6 +399,9 @@ def dedupe_auto_values(auto):
         fp = _dedupe_fingerprint(k)
         val = float(v.get("value", 0) or 0)
         ts = int(v.get("updated", 0) or 0)
+        if isinstance(v.get("icon"), str) and "gameful.com/media/" in v["icon"].lower():
+            v = dict(v)
+            v["icon"] = ""
         has_icon = 1 if (isinstance(v.get("icon"), str) and v["icon"].startswith("http")) else 0
         existing = buckets.get(fp)
         if existing is None:
@@ -468,7 +493,10 @@ def _extract_icon_url(obj):
     def _scan(o, depth=0, key_hint=""):
         if depth > 14 or o is None: return
         if isinstance(o, str):
-            if o.startswith("https://") and any(ext in o.lower() for ext in (".png", ".webp", ".jpg", ".jpeg", ".gif", "cdn.discordapp.com", "media.discordapp.net")):
+            low_o = o.lower()
+            if "gameful.com/media/" in low_o:
+                return
+            if o.startswith("https://") and any(ext in low_o for ext in (".png", ".webp", ".jpg", ".jpeg", ".gif", "cdn.discordapp.com", "media.discordapp.net", "static.wikia.nocookie.net")):
                 score = 0
                 if key_hint in ("thumbnail", "accessory"): score += 10
                 if "chart" in o.lower() or "graph" in o.lower() or "history" in o.lower(): score -= 10
@@ -522,7 +550,9 @@ def _extract_category_and_type(full_text, fruit_name=""):
             or "blox fruits • permanent" in low or "permanent" in cat_low
             or has_perm_line or (has_perm_label and not has_reg)):
         item_type = "permanent"
-    elif ("limited" in low or "skins" in cat_low or "skin" in cat_low or "limited" in cat_low or any(kw in fname_low for kw in _SKIN_KEYWORDS) or any(kw in low for kw in ("frame break", "top skins", "other skins", "big skins", "skins,"))):
+    elif ("blox fruits · limited" in low or "blox fruits • limited" in low
+            or "skins" in cat_low or "skin" in cat_low or "limited" in cat_low
+            or any(kw in fname_low for kw in _SKIN_KEYWORDS)):
         item_type = "limited"
     else:
         item_type = "physical"
