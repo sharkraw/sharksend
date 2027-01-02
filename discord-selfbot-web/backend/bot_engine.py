@@ -309,11 +309,69 @@ def _extract_card_value(lines):
                 return v
     return None
 
+_SKIN_KEYWORDS = (
+    "skin", "limited", "frame break", "empyrean", "chromatic", "eclipse",
+    "parrot", "doghouse", "vibes", "meme-meme", "rabid", "ravenous",
+    "galaxy ", "crimson ", "ember ", "frostbound ", "starlight ", "daydream ",
+    "moonstone ", "sundown ", "snow leopard ", "fiend ", "werewolf",
+    "sadness ", "celestial ", "frustration ", "torment ", "hellfire ",
+    "matrix ", "requiem ", "glacier ", "topaz ", "bluesteel ",
+    "dog blade", "lime blade", "red lightning", "green lightning",
+    "yellow lightning", "purple lightning",
+)
+
+_GAMEPASS_NAMES = {
+    "2x mastery", "2x money", "2x boss drops", "2x boss drop",
+    "fast boats", "dark blade", "fruit notifier",
+    "fruit storage", "+1 fruit storage", "1 fruit storage",
+    "mythical scroll", "legendary scroll",
+}
+
+def _extract_icon_url(obj):
+    """Extract first non-chart HTTPS icon/thumbnail URL from a Discord message dict or embeds."""
+    found = []
+    def _scan(o, depth=0, key_hint=""):
+        if depth > 14 or o is None: return
+        if isinstance(o, str):
+            if o.startswith("https://") and any(ext in o.lower() for ext in (".png", ".webp", ".jpg", ".jpeg", ".gif", "cdn.discordapp.com", "media.discordapp.net")):
+                score = 0
+                if key_hint in ("thumbnail", "accessory"): score += 10
+                if "chart" in o.lower() or "graph" in o.lower() or "history" in o.lower(): score -= 10
+                if "avatar" in o.lower() or "emoji" in o.lower(): score -= 2
+                found.append((score, o))
+            return
+        if isinstance(o, dict):
+            thumb = o.get("thumbnail")
+            if isinstance(thumb, dict) and isinstance(thumb.get("url"), str):
+                _scan(thumb["url"], depth + 1, "thumbnail")
+            media = o.get("media")
+            if isinstance(media, dict) and isinstance(media.get("url"), str):
+                _scan(media["url"], depth + 1, key_hint or "media")
+            acc = o.get("accessory")
+            if isinstance(acc, dict):
+                _scan(acc, depth + 1, "accessory")
+            for k, v in o.items():
+                if k in ("thumbnail", "media", "accessory"): continue
+                if isinstance(v, (dict, list)):
+                    _scan(v, depth + 1, k)
+                elif isinstance(v, str) and k in ("url", "proxy_url"):
+                    _scan(v, depth + 1, key_hint or k)
+        elif isinstance(o, list):
+            for item in o:
+                _scan(item, depth + 1, key_hint)
+    _scan(obj)
+    if not found:
+        return ""
+    found.sort(key=lambda x: x[0], reverse=True)
+    return found[0][1]
+
 def _extract_category_and_type(full_text, fruit_name=""):
-    clean_lines = [_strip_emojis(_strip_md(ln)) for ln in (full_text or "").splitlines()]
-    clean = "\n".join(ln for ln in clean_lines if ln)
+    clean_lines = [_strip_emojis(_strip_md(ln)).strip() for ln in (full_text or "").splitlines()]
+    clean_lines = [ln for ln in clean_lines if ln]
+    clean = "\n".join(clean_lines)
     low = clean.lower()
-    fname_low = (fruit_name or "").lower()
+    low_lines = [ln.lower() for ln in clean_lines]
+    fname_low = (fruit_name or "").lower().strip()
     category = ""
     cm = re.search(r'\bCategory\b[ \t]*[:\-–—]?[ \t]*([A-Za-z][A-Za-z0-9 &/\-]{1,25})', clean, re.IGNORECASE)
     if cm:
@@ -321,17 +379,21 @@ def _extract_category_and_type(full_text, fruit_name=""):
     cat_low = category.lower()
     has_reg = ("reg value" in low or "regular value" in low)
     has_perm_label = ("perm value" in low or "permanent value" in low)
-    if ("permanent" in fname_low or "blox fruits · permanent" in low
+    has_perm_line = any(ln == "permanent" for ln in low_lines)
+    if ("gamepass" in cat_low or "game pass" in cat_low or cat_low == "pass"
+            or fname_low in _GAMEPASS_NAMES or fname_low.startswith("2x ")):
+        item_type = "gamepass"
+    elif ("permanent" in fname_low or "blox fruits · permanent" in low
             or "blox fruits • permanent" in low or "permanent" in cat_low
-            or (has_perm_label and not has_reg)):
+            or has_perm_line or (has_perm_label and not has_reg)):
         item_type = "permanent"
-    elif ("limited" in low or "skins" in cat_low or "skin" in cat_low
-            or "limited" in cat_low or "gamepass" in cat_low):
+    elif ("limited" in low or "skins" in cat_low or "skin" in cat_low or "limited" in cat_low or any(kw in fname_low for kw in _SKIN_KEYWORDS) or any(kw in low for kw in ("frame break", "top skins", "other skins", "big skins", "skins,"))):
         item_type = "limited"
     else:
         item_type = "physical"
     if not category:
-        if item_type == "permanent": category = "Permanent"
+        if item_type == "gamepass": category = "Gamepass"
+        elif item_type == "permanent": category = "Permanent"
         elif item_type == "limited": category = "Limited"
         else: category = "Fruit"
     return item_type, category
@@ -917,11 +979,12 @@ class SelfBotClient(discord.Client):
                     for i in o: _w(i, depth + 1)
             _w(comps); full_text = "\n".join(texts)
             if not full_text.strip(): return
+            icon_url = _extract_icon_url(d)
             if str(cfg.get("value_check_channel_id")) == str(channel_id):
-                await self._process_value_check_text(full_text)
+                await self._process_value_check_text(full_text, icon_url=icon_url)
             elif str(cfg.get("channel_id")) == str(channel_id):
                 self.log(f"[AV SOCKET] ch={channel_id} text={full_text[:400]!r}")
-                await self._process_autovalue_text(full_text)
+                await self._process_autovalue_text(full_text, icon_url=icon_url)
         except Exception as e: self.log(f"[AV SOCKET] error: {e}")
 
     async def on_message(self, message):
@@ -1065,7 +1128,7 @@ class SelfBotClient(discord.Client):
                 await asyncio.sleep(300)
         except asyncio.CancelledError: return
 
-    async def _process_value_check_text(self, text):
+    async def _process_value_check_text(self, text, icon_url=""):
         auto = load_auto_values(); manual = load_manual_values()
         now = int(time.time()); cfg = load_autovalue_config()
         card = parse_value_check_card(text)
@@ -1073,8 +1136,9 @@ class SelfBotClient(discord.Client):
             return False
         f = resolve_fruit_key(card["fruit"], auto, manual)
         prev = auto.get(f, {})
+        prev_icon = prev.get("icon", "") if isinstance(prev, dict) else ""
         auto[f] = {
-            "value": card["value"], "icon": prev.get("icon", ""),
+            "value": card["value"], "icon": icon_url or prev_icon,
             "demand": card["demand"] or prev.get("demand", ""),
             "trend": int(card["value"] - float(prev.get("value", 0))) if prev else 0,
             "trend_label": card["trend_label"] or prev.get("trend_label", ""),
@@ -1085,7 +1149,7 @@ class SelfBotClient(discord.Client):
         self.log(f"⚡ value-check: {f} = {compact_value(card['value'])} trend={card['trend_label']!r} demand={card['demand']!r}")
         return True
 
-    async def _process_autovalue_text(self, text):
+    async def _process_autovalue_text(self, text, icon_url=""):
         auto = load_auto_values(); manual = load_manual_values()
         now = int(time.time()); cfg = load_autovalue_config()
         card = parse_bfv_card(text)
@@ -1096,7 +1160,7 @@ class SelfBotClient(discord.Client):
             new_val = card["value"] if (card.get("value") and card["value"] > 0) else prev_val
             auto[f] = {
                 "value": new_val,
-                "icon": prev.get("icon", ""),
+                "icon": icon_url or prev.get("icon", ""),
                 "demand": card["demand"] or prev.get("demand", ""),
                 "trend": int(new_val - prev_val) if (prev_val and new_val and new_val != prev_val) else int(prev.get("trend", 0)),
                 "trend_label": card["trend_label"] or prev.get("trend_label", ""),
@@ -1171,7 +1235,12 @@ class SelfBotClient(discord.Client):
         if ch_id and message.channel.id == ch_id:
             text = message.content or ""
             if not text.strip(): text = self._collect_message_text(message)
-            if text.strip(): await self._process_value_check_text(text)
+            raw_m = getattr(message, "_raw_data", None) or getattr(message, "data", None) or {}
+            icon_url = _extract_icon_url(raw_m) if isinstance(raw_m, dict) else ""
+            if not icon_url and getattr(message, "embeds", None):
+                try: icon_url = _extract_icon_url([e.to_dict() for e in message.embeds])
+                except Exception: pass
+            if text.strip(): await self._process_value_check_text(text, icon_url=icon_url)
             return
         ch_id = cfg.get("channel_id")
         if not ch_id or message.channel.id != ch_id: return
@@ -1241,8 +1310,9 @@ class SelfBotClient(discord.Client):
                 f = resolve_fruit_key(card["fruit"], auto, manual)
                 prev = auto.get(f, {})
                 pv = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
+                icon_url = _extract_icon_url(msg)
                 auto[f] = {
-                    "value": card["value"], "icon": prev.get("icon", ""),
+                    "value": card["value"], "icon": icon_url or prev.get("icon", ""),
                     "demand": card["demand"] or prev.get("demand", ""),
                     "trend": int(card["value"] - pv) if pv else 0,
                     "trend_label": card["trend_label"] or prev.get("trend_label", ""),
@@ -1296,13 +1366,16 @@ class SelfBotClient(discord.Client):
                 prev = auto.get(f, {})
                 prev_val = float(prev.get("value", 0)) if isinstance(prev, dict) else 0
                 new_val = card["value"] if (card.get("value") and card["value"] > 0) else prev_val
+                icon_url = _extract_icon_url(msg)
                 auto[f] = {
                     "value": new_val,
-                    "icon": prev.get("icon", ""),
+                    "icon": icon_url or prev.get("icon", ""),
                     "demand": card["demand"] or prev.get("demand", ""),
                     "trend": int(new_val - prev_val) if (prev_val and new_val and new_val != prev_val) else int(prev.get("trend", 0)),
                     "trend_label": card["trend_label"] or prev.get("trend_label", ""),
                     "reason": card["reason"] or prev.get("reason", ""),
+                    "type": card.get("type", prev.get("type", "physical")),
+                    "category": card.get("category", prev.get("category", "")),
                     "updated": now,
                 }
                 updated += 1; continue
@@ -1762,7 +1835,7 @@ class SelfBotClient(discord.Client):
             entries = []
             for f, v in sorted_items:
                 t = (auto_meta.get(f, {}) or {}).get("type", "permanent" if "permanent" in f else "physical")
-                badge = "💎" if t == "permanent" else ("⭐" if t == "limited" else "🍎")
+                badge = "💎" if t == "permanent" else ("🎮" if t == "gamepass" else ("⭐" if t == "limited" else "🍎"))
                 entries.append(f"{badge} {self.fruit_display(f, v)}")
             await self._send_compact_list(message.channel, "Fruit Values (High → Low)", entries, message.author); return
         if sub == "remove":
