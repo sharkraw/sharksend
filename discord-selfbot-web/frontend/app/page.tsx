@@ -1,7 +1,3 @@
-Here's the complete **`frontend/app/page.tsx`** ready to copy and paste:
-
-```tsx
-"use client";
 import { useEffect, useMemo, useState } from "react";
 import Sidebar from "@/components/Sidebar";
 import TokenCard from "@/components/TokenCard";
